@@ -92,4 +92,9 @@ export const applicationsAPI = {
     }),
 };
 
+// Live Tech & Campus News API
+export const newsAPI = {
+  getTechIndiaNews: (params) => api.get('/news/tech-india', { params }),
+};
+
 export default api;

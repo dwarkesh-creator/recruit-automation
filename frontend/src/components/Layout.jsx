@@ -13,12 +13,12 @@ const NAV_ITEMS = [
 
 export function BrandMark() {
   return (
-    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#9F69C5] to-[#5B4B8A] text-white shadow-subtle">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
-        <path d="M12 12l8-4.5" />
-        <path d="M12 12v9" />
-        <path d="M12 12L4 7.5" />
+    <div className="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-[#18181B] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="4" y="4" width="16" height="16" rx="2" />
+        <path d="M9 9h6" />
+        <path d="M9 13h4" />
+        <circle cx="15.5" cy="15.5" r="1.6" fill="#10B981" stroke="none" />
       </svg>
     </div>
   );

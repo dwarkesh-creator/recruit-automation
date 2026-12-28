@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { ArrowRight, Layers, Briefcase, CheckCircle2, Calendar, Sparkles } from 'lucide-react';
 import { applicationsAPI, matchingAPI } from '../services/api';
 import { useApp } from '../context/AppContext';
+import { DashboardNewsPanel } from '../components/TechNewsFeed';
 
 const STATUS_STYLES = {
   shortlisted: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -105,6 +106,9 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {/* Real-Time Big Tech & Indian Engineering News */}
+      <DashboardNewsPanel />
 
       {/* Main 2-Column Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

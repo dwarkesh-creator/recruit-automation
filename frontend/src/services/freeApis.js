@@ -361,3 +361,143 @@ export function formatINRPackage(min, max, fallbackText) {
   }
   return fallbackText || 'Competitive';
 }
+
+// ─── REAL-TIME BIG TECH & INDIA PLACEMENT NEWS ───
+// 1. Calls our real FastAPI backend (`/api/v1/news/tech-india`, proxied by Vite or direct localhost:8000)
+// 2. Automatically falls back to Hacker News Algolia live API (CORS-enabled, $0, no key) if backend is stopped
+
+const NEWS_COMPANIES = [
+  ['Google', /\b(google|alphabet|gemini|deepmind)\b/i],
+  ['Amazon', /\b(amazon|aws)\b/i],
+  ['Microsoft', /\b(microsoft|azure)\b/i],
+  ['Nvidia', /\bnvidia\b/i],
+  ['Meta', /\b(meta|facebook|whatsapp)\b/i],
+  ['Flipkart', /\bflipkart\b/i],
+  ['Swiggy', /\bswiggy\b/i],
+  ['Zomato', /\bzomato|blinkit\b/i],
+  ['Razorpay', /\brazorpay\b/i],
+  ['Zepto', /\bzepto\b/i],
+  ['TCS', /\btcs\b/i],
+  ['Infosys', /\binfosys\b/i],
+];
+
+function inferCompany(title = '') {
+  for (const [label, regex] of NEWS_COMPANIES) {
+    if (regex.test(title)) return label;
+  }
+  return 'Global Tech';
+}
+
+function inferNewsCategory(title = '') {
+  if (/\b(layoff|layoffs|laid off|job cut|restructur|buyout|firing)\b/i.test(title)) return 'layoffs';
+  if (/\b(fund|funding|raises|raised|series|valuation|ipo|billion|million|acquir)\b/i.test(title)) return 'funding';
+  return 'hiring';
+}
+
+export async function fetchTechIndiaNews({ category = 'all', company = 'all', limit = 32, refresh = false } = {}) {
+  const qs = new URLSearchParams({
+    category,
+    limit: String(limit),
+    ...(company && company !== 'all' ? { company } : {}),
+    ...(refresh ? { refresh: 'true' } : {}),
+  }).toString();
+
+  // Try real FastAPI server first (via Vite same-origin proxy, then direct port 8000)
+  const serverUrls = [
+    `/api/v1/news/tech-india?${qs}`,
+    `http://127.0.0.1:8000/api/v1/news/tech-india?${qs}`,
+  ];
+
+  for (const url of serverUrls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          return {
+            provider: data.provider || 'FastAPI Live Server',
+            isLiveServer: true,
+            fetchedAt: data.fetched_at || new Date().toISOString(),
+            items: data.items,
+          };
+        }
+      }
+    } catch {
+      // Try next endpoint / live CORS fallback
+    }
+  }
+
+  // Fallback: Live Hacker News Algolia API (real-time, CORS-enabled, $0, no key)
+  try {
+    const words =
+      category === 'layoffs'
+        ? 'layoffs,laid,job,cuts,Amazon,Google,Microsoft'
+        : category === 'funding'
+        ? 'funding,raises,startup,India,valuation,IPO'
+        : 'Google,Amazon,Microsoft,Nvidia,India,layoffs,funding,hiring';
+
+    const hnUrl =
+      `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(words.replace(/,/g, ' '))}` +
+      `&optionalWords=${encodeURIComponent(words)}&restrictSearchableAttributes=title&tags=story&hitsPerPage=20`;
+
+    const res = await fetch(hnUrl);
+    if (!res.ok) throw new Error('HN API failed');
+    const data = await res.json();
+    const hits = Array.isArray(data.hits) ? data.hits : [];
+
+    let items = hits
+      .filter((h) => h.title && (h.url || h.objectID))
+      .map((h) => {
+        const title = h.title;
+        return {
+          id: h.objectID,
+          title,
+          url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
+          source: 'Hacker News Live',
+          company: inferCompany(title),
+          category: inferNewsCategory(title),
+          published_at: h.created_at || new Date().toISOString(),
+        };
+      });
+
+    if (category !== 'all') {
+      const catFiltered = items.filter((i) => i.category === category);
+      if (catFiltered.length > 0) items = catFiltered;
+    }
+    if (company && company !== 'all') {
+      const q = company.toLowerCase();
+      items = items.filter((i) => i.company.toLowerCase() === q || i.title.toLowerCase().includes(q));
+    }
+
+    return {
+      provider: 'Live Public Feed (HN Fallback)',
+      isLiveServer: false,
+      fetchedAt: new Date().toISOString(),
+      items: items.slice(0, 18),
+    };
+  } catch {
+    return {
+      provider: 'Offline',
+      isLiveServer: false,
+      fetchedAt: new Date().toISOString(),
+      items: [],
+    };
+  }
+}
+
+export function formatRelativeTime(isoString) {
+  if (!isoString) return 'just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoString).getTime()) / 1000));
+  if (diffSec < 60) return 'just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(isoString).toLocaleDateString();
+}

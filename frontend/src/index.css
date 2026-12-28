@@ -48,15 +48,15 @@
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E1A28] px-5 py-2.5 text-sm font-semibold text-white shadow-subtle transition-all duration-150 hover:bg-[#7D55B8] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-[#111111] px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-[#262626] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-brand {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-[#7D55B8] px-5 py-2.5 text-sm font-semibold text-white shadow-subtle transition-all duration-150 hover:bg-[#6B45A3] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-[#10B981] px-4 py-2 text-sm font-semibold text-[#09090B] transition-colors duration-150 hover:bg-[#34D399] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 shadow-subtle transition-all duration-150 hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900;
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-white px-4 py-2 text-sm font-medium text-[#111111] border border-[#E5E5E5] transition-colors duration-150 hover:bg-[#F5F5F5] hover:border-[#D4D4D4];
   }
 
   .input-clean {
@@ -81,8 +81,58 @@
   animation-play-state: paused;
 }
 
+@keyframes ring-spin-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ring-spin-ccw {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes wall-drift-left {
+  from { transform: translateX(0%); }
+  to { transform: translateX(-50%); }
+}
+
+@keyframes wall-drift-right {
+  from { transform: translateX(-50%); }
+  to { transform: translateX(0%); }
+}
+
+.animate-ring-cw {
+  animation: ring-spin-cw 85s linear infinite;
+}
+
+.animate-ring-ccw {
+  animation: ring-spin-ccw 68s linear infinite;
+}
+
+.ring-hover-pause:hover .animate-ring-cw,
+.ring-hover-pause:hover .animate-ring-ccw {
+  animation-play-state: paused;
+}
+
+.animate-wall-left {
+  animation: wall-drift-left 58s linear infinite;
+}
+
+.animate-wall-right {
+  animation: wall-drift-right 66s linear infinite;
+}
+
+.wall-hover-pause:hover .animate-wall-left,
+.wall-hover-pause:hover .animate-wall-right {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-marquee {
+  .animate-marquee,
+  .animate-ring-cw,
+  .animate-ring-ccw,
+  .animate-wall-left,
+  .animate-wall-right {
     animation: none !important;
   }
 }

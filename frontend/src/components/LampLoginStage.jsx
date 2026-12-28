@@ -2,6 +2,7 @@ import { useState, useRef, useMemo } from 'react';
 import { motion, useMotionValue, useTransform, AnimatePresence } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { BrandMark } from './Layout';
+import { LoginNewsTicker } from './TechNewsFeed';
 
 // Optional ultra-subtle mechanical pull-switch click via Web Audio API (no external files)
 function playSwitchClick(turningOn) {
@@ -348,10 +349,13 @@ export default function LampLoginStage({ children, defaultOn = false }) {
         </motion.div>
       </div>
 
-      {/* Tiny bottom caption */}
-      <footer className="relative z-10 pb-5 text-center text-[11px] font-mono text-zinc-500">
-        {isOn ? 'Warm room mode · Pull cord anytime to dim' : 'Tip: Click or drag the glowing cord to begin'}
-      </footer>
+      {/* Real-time Big Tech & Placement Briefing + Tip */}
+      <div className="relative z-10 space-y-2">
+        <LoginNewsTicker isLit={isOn} />
+        <footer className="pb-4 text-center text-[11px] font-mono text-zinc-500">
+          {isOn ? 'Warm room mode · Pull cord anytime to dim' : 'Tip: Click or drag the glowing cord to begin'}
+        </footer>
+      </div>
     </div>
   );
 }
