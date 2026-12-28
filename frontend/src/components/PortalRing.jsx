@@ -1,5 +1,15 @@
 import { useId } from 'react';
-import { POSTER_THEMES } from './PosterCard';
+
+const SLICE_ACCENTS = [
+  '#60A5FA',
+  '#EA580C',
+  '#FED7AA',
+  '#D8B4FE',
+  '#6EE7B7',
+  '#7DD3FC',
+  '#F97316',
+  '#FDA4AF',
+];
 
 const CX = 450;
 const CY = 450;
@@ -80,7 +90,7 @@ function RingLayer({ cards, rInner, rOuter, gapDeg, prefix, onSelect, onHover })
         const isCream = i % SLICE_GRADIENTS.length === 1;
         const textColor = isCream ? '#141414' : '#FFFFFF';
         const subColor = isCream ? '#9A3412' : card.category === 'funding' ? '#FDE68A' : '#A7F3D0';
-        const theme = POSTER_THEMES[i % POSTER_THEMES.length];
+        const accentColor = SLICE_ACCENTS[i % SLICE_ACCENTS.length];
 
         const midAngle = (start + end) / 2;
         const norm = ((midAngle % 360) + 360) % 360;
@@ -136,7 +146,7 @@ function RingLayer({ cards, rInner, rOuter, gapDeg, prefix, onSelect, onHover })
                 cx={polar(CX, CY, rOuter + 10, midAngle + 4).x}
                 cy={polar(CX, CY, rOuter + 10, midAngle + 4).y}
                 r="52"
-                fill={theme.accent}
+                fill={accentColor}
               />
               <circle
                 cx={polar(CX, CY, rInner - 8, midAngle - 5).x}
