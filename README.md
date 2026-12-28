@@ -1,15 +1,16 @@
-# Recruit Automated - Tinder for Recruitment
+# Recruit Automated - Autonomous Job Application Platform
 
-An intelligent recruitment platform that automates job discovery, matching, and application for fresh graduates in India.
+An intelligent recruitment platform that **autonomously discovers, matches, and applies to jobs** on behalf of fresh graduates in India. The system automatically registers candidates on company career portals with ATS-optimized resumes.
 
 ## Features
 
-- 🎯 **Smart Job Matching**: AI-powered matching based on skills, academics, and preferences
-- 📄 **ATS Optimization**: Automatic resume formatting for better ATS scores
-- 🔄 **Swipe Interface**: Tinder-style UI for job discovery
-- 🤖 **Auto-Application**: Semi-automated application to company portals
-- 📧 **Recruiter Outreach**: Optional direct email to recruiters
-- 📊 **Application Tracking**: Real-time status updates and notifications
+- 🤖 **Autonomous Job Discovery**: Automatically scrapes and monitors 15+ major tech companies in India
+- 🎯 **AI-Powered Matching**: Multi-factor algorithm matches qualifications, skills, and preferences
+- 📄 **ATS Resume Optimization**: Automatically edits and optimizes resume for each specific job
+- 🔄 **Automatic Portal Registration**: Registers candidate on company career portals autonomously
+- ✅ **Smart Application**: Auto-fills forms, uploads optimized resume, submits applications
+- 🔔 **Shortlist Notifications**: Real-time alerts when candidate gets shortlisted
+- 📊 **Application Tracking**: Monitor status of all autonomous applications
 
 ## Tech Stack
 
@@ -89,11 +90,18 @@ npm start
 
 ## Usage
 
-1. **Candidate Registration**: Sign up and upload resume
-2. **Profile Setup**: Add skills, preferences, academic details
-3. **Job Discovery**: Swipe through matched jobs
-4. **Apply**: Swipe right to auto-apply or email recruiter
-5. **Track**: Monitor application status in dashboard
+1. **Candidate Registration**: Sign up and upload master resume
+2. **Profile Setup**: Add qualifications, skills, preferences (package, location, role)
+3. **Autonomous Matching**: System continuously finds and scores relevant jobs
+4. **Review Matches**: View matched jobs with package, role, location, and required skills
+5. **Approve Application**: Click to authorize autonomous application
+6. **System Applies**: Platform automatically:
+   - Edits resume for specific job (ATS optimization)
+   - Registers on company career portal
+   - Fills all required forms
+   - Uploads optimized resume
+   - Submits application
+7. **Get Notified**: Receive alerts when shortlisted for interviews
 
 ## API Documentation
 
