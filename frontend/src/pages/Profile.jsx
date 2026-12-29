@@ -403,3 +403,5 @@ export default function Profile() {
     </form>
   );
 }
+
+// Add profile completion indicator\n// TODO: Show percentage complete
