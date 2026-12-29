@@ -263,3 +263,5 @@ export default function Applications() {
     </div>
   );
 }
+
+// Add search functionality\n// TODO: Search by company or position
