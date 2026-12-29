@@ -329,6 +329,16 @@ export default function Landing() {
               onLoadStatus={setLoadStatus}
             />
 
+            {/* Subtle cinematic edge vignette so foreground Josh & beveled plaques pop with contrast */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  'radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 48%, rgba(20,6,2,0.34) 84%, rgba(12,3,1,0.58) 100%)',
+              }}
+            />
+
             {/* Light loading indicator while Josh GLB streams in */}
             <AnimatePresence>
               {worldActive && loadStatus.loading && (
@@ -548,92 +558,98 @@ export default function Landing() {
         </div>
       </footer>
 
-      {/* ─── SIDE-BY-SIDE COMPANY DETAIL PANEL (no dark full-screen backdrop — Josh stays visible!) ─── */}
+      {/* ─── SIDE-BY-SIDE COMPANY DETAIL PANEL (centered cohesive pair beside Josh, no dark backdrop!) ─── */}
       <AnimatePresence>
         {selectedCard && (
-          <motion.aside
-            role="dialog"
-            aria-label={`${selectedCard.company} details`}
-            initial={{
-              opacity: 0,
-              x: panelSide === 'left' ? -72 : 72,
-              scale: 0.97,
-            }}
-            animate={{
-              opacity: 1,
-              x: 0,
-              scale: 1,
-            }}
-            exit={{
-              opacity: 0,
-              x: panelSide === 'left' ? -72 : 72,
-              scale: 0.97,
-            }}
-            transition={{ type: 'spring', stiffness: 290, damping: 28, mass: 0.85 }}
-            onClick={(e) => e.stopPropagation()}
-            className={`fixed z-50 bottom-20 sm:bottom-auto sm:top-1/2 sm:-translate-y-1/2 w-[calc(100vw-2rem)] sm:w-[400px] lg:w-[440px] max-w-md rounded-2xl border border-white/20 bg-[#140804]/95 p-5 sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.62)] space-y-5 ${
-              panelSide === 'left'
-                ? 'left-4 sm:left-8 lg:left-12'
-                : 'right-4 sm:right-8 lg:right-12'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1.5 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider border ${
-                      selectedCard.category === 'funding'
-                        ? 'bg-amber-400/15 text-amber-300 border-amber-300/35'
-                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
-                    }`}
+          <div className="fixed inset-0 z-50 pointer-events-none flex items-end sm:items-center justify-center p-4 pb-20 sm:p-6">
+            <div
+              className={`w-full sm:w-[380px] lg:w-[410px] max-w-md transition-transform duration-300 ${
+                panelSide === 'left'
+                  ? 'sm:-translate-x-[155px] lg:-translate-x-[185px]'
+                  : 'sm:translate-x-[155px] lg:translate-x-[185px]'
+              }`}
+            >
+              <motion.aside
+                role="dialog"
+                aria-label={`${selectedCard.company} details`}
+                initial={{
+                  opacity: 0,
+                  x: panelSide === 'left' ? -56 : 56,
+                  scale: 0.96,
+                }}
+                animate={{
+                  opacity: 1,
+                  x: 0,
+                  scale: 1,
+                }}
+                exit={{
+                  opacity: 0,
+                  x: panelSide === 'left' ? -56 : 56,
+                  scale: 0.96,
+                }}
+                transition={{ type: 'spring', stiffness: 300, damping: 29, mass: 0.85 }}
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto w-full rounded-2xl border border-white/20 bg-[#140804]/95 p-5 sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.62)] space-y-5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider border ${
+                          selectedCard.category === 'funding'
+                            ? 'bg-amber-400/15 text-amber-300 border-amber-300/35'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                        }`}
+                      >
+                        {selectedCard.category}
+                      </span>
+                      <span className="font-mono text-xs text-[#F7C5A0]">
+                        {selectedCard.shortLabel}
+                      </span>
+                    </div>
+                    <h3 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-white leading-tight">
+                      {selectedCard.company}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCard(null)}
+                    className="shrink-0 rounded-lg border border-white/10 p-1.5 text-white/70 hover:bg-white/10 hover:text-white transition-colors"
+                    aria-label="Close panel"
                   >
-                    {selectedCard.category}
-                  </span>
-                  <span className="font-mono text-xs text-[#F7C5A0]">
-                    {selectedCard.shortLabel}
-                  </span>
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
-                <h3 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-white leading-tight">
-                  {selectedCard.company}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCard(null)}
-                className="shrink-0 rounded-lg border border-white/10 p-1.5 text-white/70 hover:bg-white/10 hover:text-white transition-colors"
-                aria-label="Close panel"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <p className="text-sm leading-relaxed text-white/88">{selectedCard.title}</p>
+                <p className="text-sm leading-relaxed text-white/88">{selectedCard.title}</p>
 
-            <div className="flex items-center justify-between border-t border-white/10 pt-3 text-xs text-white/55 font-mono">
-              <span>{selectedCard.source}</span>
-              <span>{formatRelativeTime(selectedCard.published_at)}</span>
-            </div>
+                <div className="flex items-center justify-between border-t border-white/10 pt-3 text-xs text-white/55 font-mono">
+                  <span>{selectedCard.source}</span>
+                  <span>{formatRelativeTime(selectedCard.published_at)}</span>
+                </div>
 
-            <div className="flex items-center gap-2.5">
-              {selectedCard.url && selectedCard.url !== '#' && (
-                <a
-                  href={selectedCard.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-[#140A06] hover:bg-[#F5E7DC] transition-colors"
-                >
-                  Read article
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </a>
-              )}
-              <Link
-                to={isAuthenticated ? '/swipe' : '/login'}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F95B1C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#FF7138] transition-colors"
-              >
-                {isAuthenticated ? 'Match roles' : 'Sign in to apply'}
-              </Link>
+                <div className="flex items-center gap-2.5">
+                  {selectedCard.url && selectedCard.url !== '#' && (
+                    <a
+                      href={selectedCard.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-[#140A06] hover:bg-[#F5E7DC] transition-colors"
+                    >
+                      Read article
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                  <Link
+                    to={isAuthenticated ? '/swipe' : '/login'}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#F95B1C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#FF7138] transition-colors"
+                  >
+                    {isAuthenticated ? 'Match roles' : 'Sign in to apply'}
+                  </Link>
+                </div>
+              </motion.aside>
             </div>
-          </motion.aside>
+          </div>
         )}
       </AnimatePresence>
 

@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
-// High-contrast editorial poster palettes (drawn once into crisp GPU CanvasTextures)
+// High-contrast editorial poster palettes (drawn once into crisp 1024×624 GPU CanvasTextures)
 const POSTER_PALETTES = [
   { c1: '#1E40AF', c2: '#0B1120', ink: '#FFFFFF', accent: '#93C5FD', light: false },
   { c1: '#FFFBF2', c2: '#EDE3D0', ink: '#16110E', accent: '#C2410C', light: true },
-  { c1: '#111827', c2: '#030712', ink: '#FFFFFF', accent: '#FB923C', light: false },
+  { c1: '#18181B', c2: '#09090B', ink: '#FFFFFF', accent: '#FB923C', light: false },
   { c1: '#047857', c2: '#022C22', ink: '#FFFFFF', accent: '#A7F3D0', light: false },
   { c1: '#6D28D9', c2: '#1E1B4B', ink: '#FFFFFF', accent: '#DDD6FE', light: false },
   { c1: '#BE123C', c2: '#2D0611', ink: '#FFFFFF', accent: '#FECDD3', light: false },
@@ -14,12 +16,15 @@ const POSTER_PALETTES = [
   { c1: '#F4EFE6', c2: '#DFD6C7', ink: '#1C1917', accent: '#047857', light: true },
 ];
 
-const CYLINDER_COLS = 10; // 10 cards per row × 3 rows = 30 curved wall cards!
+const CYLINDER_COLS = 10; // 10 × 3 = 30 beveled 3D acrylic plaques
 const CYLINDER_ROWS = 3;
 const TOTAL_SLOTS = CYLINDER_COLS * CYLINDER_ROWS;
-const CYLINDER_RADIUS = 4.45;
-const CYLINDER_CENTER_Z = 1.65; // curves dramatically behind and around Josh (at z=0.35)
+const CYLINDER_RADIUS = 3.92; // Stronger concave curve so outer plaques visibly angle inward!
+const CYLINDER_CENTER_Z = 1.48;
 const ROW_HEIGHTS = [0.74, 1.72, 2.7];
+const CARD_W = 1.56;
+const CARD_H = 0.95;
+const CARD_DEPTH = 0.058;
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -35,14 +40,61 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// Render crisp high-contrast editorial hiring/funding poster onto a GPU CanvasTexture
-function createPosterTexture(card, index) {
-  const W = 512;
-  const H = 312;
+function wrapTextLines(ctx, text, maxWidth, maxLines) {
+  const words = (text || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else if (lines.length < maxLines - 1) {
+      lines.push(current);
+      current = words[i];
+    } else {
+      current = candidate;
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+function fitWrappedText(ctx, text, maxWidth, maxLines, startSize, minSize, stylePrefix, fontFamily) {
+  let fontSize = startSize;
+  let lines = [text];
+  while (fontSize >= minSize) {
+    ctx.font = `${stylePrefix} ${fontSize}px ${fontFamily}`;
+    lines = wrapTextLines(ctx, text, maxWidth, maxLines);
+    const fitsAll = lines.length <= maxLines && lines.every((l) => ctx.measureText(l).width <= maxWidth);
+    if (fitsAll) break;
+    fontSize -= 2;
+  }
+  ctx.font = `${stylePrefix} ${Math.max(fontSize, minSize)}px ${fontFamily}`;
+  const finalLines = lines.slice(0, maxLines).map((line, idx) => {
+    if (ctx.measureText(line).width <= maxWidth) return line;
+    let trimmed = line;
+    while (trimmed.length > 1 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+      trimmed = trimmed.slice(0, -1).trimEnd();
+    }
+    return idx === maxLines - 1 || trimmed !== line ? `${trimmed}…` : trimmed;
+  });
+  return { fontSize: Math.max(fontSize, minSize), lines: finalLines };
+}
+
+// High-resolution 1024×624 crisp editorial poster texture (4× sharper, transparent rounded corners!)
+function createPosterTexture(card, index, maxAniso) {
+  const W = 1024;
+  const H = 624;
+  const R = 42;
+  const PAD = 54;
+  const MAX_W = W - PAD * 2;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
+
+  ctx.clearRect(0, 0, W, H);
 
   const pal = POSTER_PALETTES[index % POSTER_PALETTES.length];
   const isFunding = card.category === 'funding';
@@ -50,184 +102,235 @@ function createPosterTexture(card, index) {
   const grad = ctx.createLinearGradient(0, 0, W, H);
   grad.addColorStop(0, pal.c1);
   grad.addColorStop(1, pal.c2);
-  drawRoundedRect(ctx, 0, 0, W, H, 22);
-  ctx.fillStyle = grad;
-  ctx.fill();
 
   ctx.save();
-  drawRoundedRect(ctx, 0, 0, W, H, 22);
+  drawRoundedRect(ctx, 2, 2, W - 4, H - 4, R);
   ctx.clip();
 
-  // Subtle architectural graphic accent inside card
-  ctx.globalAlpha = pal.light ? 0.13 : 0.18;
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle architectural geometric accent
+  ctx.globalAlpha = pal.light ? 0.12 : 0.18;
   ctx.strokeStyle = pal.accent;
   ctx.fillStyle = pal.accent;
   if (index % 3 === 0) {
     ctx.beginPath();
-    ctx.arc(W * 0.86, H * 0.56, 122, 0, Math.PI * 2);
+    ctx.arc(W * 0.87, H * 0.56, 240, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.arc(W * 0.86, H * 0.56, 152, 0, Math.PI * 2);
+    ctx.arc(W * 0.87, H * 0.56, 300, 0, Math.PI * 2);
     ctx.stroke();
   } else if (index % 3 === 1) {
     for (let i = 0; i < 6; i++) {
-      const bh = 36 + i * 24;
-      ctx.fillRect(W - 144 + i * 20, H - bh - 44, 12, bh);
+      const bh = 72 + i * 48;
+      ctx.fillRect(W - 284 + i * 40, H - bh - 88, 22, bh);
     }
   } else {
-    ctx.lineWidth = 26;
+    ctx.lineWidth = 48;
     ctx.beginPath();
-    ctx.arc(W * 0.92, H * 0.14, 168, 0, Math.PI * 2);
+    ctx.arc(W * 0.92, H * 0.14, 330, 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
 
-  // Soft top sheen for crisp contrast against bright orange backdrop
-  const sheen = ctx.createLinearGradient(0, 0, 0, H * 0.44);
-  sheen.addColorStop(0, pal.light ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.16)');
+  // Glossy acrylic top diagonal sheen
+  const sheen = ctx.createLinearGradient(0, 0, W * 0.3, H * 0.52);
+  sheen.addColorStop(0, pal.light ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.2)');
+  sheen.addColorStop(0.6, pal.light ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.04)');
   sheen.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = sheen;
-  ctx.fillRect(0, 0, W, H * 0.44);
+  ctx.fillRect(0, 0, W, H * 0.52);
 
   // Category pill
-  drawRoundedRect(ctx, 26, 24, 114, 30, 15);
-  ctx.fillStyle = pal.light ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.44)';
+  drawRoundedRect(ctx, PAD, 48, 218, 56, 28);
+  ctx.fillStyle = pal.light ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.48)';
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(44, 39, 4.5, 0, Math.PI * 2);
+  ctx.arc(PAD + 34, 76, 8, 0, Math.PI * 2);
   ctx.fillStyle = isFunding
     ? pal.light ? '#EA580C' : '#FCD34D'
     : pal.light ? '#059669' : '#34D399';
   ctx.fill();
-  ctx.font = '700 12.5px "JetBrains Mono", monospace';
+  ctx.font = '700 24px "JetBrains Mono", monospace';
   ctx.fillStyle = isFunding
     ? pal.light ? '#9A3412' : '#FDE68A'
     : pal.light ? '#065F46' : '#A7F3D0';
-  ctx.fillText(isFunding ? 'FUNDING' : 'HIRING', 56, 43.5);
+  ctx.fillText(isFunding ? 'FUNDING' : 'HIRING', PAD + 56, 85);
 
-  // Index / source top-right
-  ctx.font = '500 13px "JetBrains Mono", monospace';
+  // Source top-right
   ctx.textAlign = 'right';
-  ctx.fillStyle = pal.light ? 'rgba(20,20,20,0.62)' : 'rgba(255,255,255,0.72)';
-  const srcText = (card.source || 'Live').slice(0, 16);
-  ctx.fillText(srcText, W - 26, 43.5);
+  const srcFit = fitWrappedText(ctx, card.source || 'Live Feed', 360, 1, 24, 18, '500', '"JetBrains Mono", monospace');
+  ctx.fillStyle = pal.light ? 'rgba(20,20,20,0.62)' : 'rgba(255,255,255,0.74)';
+  ctx.fillText(srcFit.lines[0], W - PAD, 84);
   ctx.textAlign = 'left';
 
-  // Company headline (bold, legible even from far side of cylinder)
-  ctx.font = '800 48px "Plus Jakarta Sans", Inter, sans-serif';
+  // Company headline — auto-wrap & auto-fit cleanly with razor-sharp typography
+  const coFit = fitWrappedText(
+    ctx,
+    card.company || 'Tech Team',
+    MAX_W - 18,
+    2,
+    92,
+    52,
+    '800',
+    '"Plus Jakarta Sans", Inter, sans-serif'
+  );
   ctx.fillStyle = pal.ink;
-  ctx.fillText((card.company || 'Tech Team').slice(0, 13), 26, 152);
+  const coLineH = coFit.fontSize * 1.05;
+  const coStartY = coFit.lines.length === 1 ? 286 : 234;
+  coFit.lines.forEach((line, idx) => {
+    ctx.fillText(line, PAD, coStartY + idx * coLineH);
+  });
 
-  // Short factual stat (e.g. "$5M Seed", "12 Open Roles")
-  ctx.font = 'italic 500 33px "Instrument Serif", Georgia, serif';
+  // Compact factual stat
+  const statY = coFit.lines.length === 1 ? 378 : coStartY + coLineH + 74;
+  const statFit = fitWrappedText(
+    ctx,
+    card.shortLabel || 'Live Update',
+    MAX_W - 10,
+    1,
+    60,
+    38,
+    'italic 500',
+    '"Instrument Serif", Georgia, serif'
+  );
   ctx.fillStyle = pal.accent;
-  ctx.fillText((card.shortLabel || 'Live Update').slice(0, 22), 26, 198);
+  ctx.fillText(statFit.lines[0], PAD, Math.min(statY, 448));
 
-  // Divider
-  ctx.strokeStyle = pal.light ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.18)';
-  ctx.lineWidth = 1.5;
+  // Crisp divider
+  ctx.strokeStyle = pal.light ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.2)';
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(26, 240);
-  ctx.lineTo(W - 26, 240);
+  ctx.moveTo(PAD, 478);
+  ctx.lineTo(W - PAD, 478);
   ctx.stroke();
 
-  // Bottom snippet + arrow
-  ctx.font = '500 16px Inter, sans-serif';
-  ctx.fillStyle = pal.light ? 'rgba(20,20,20,0.78)' : 'rgba(255,255,255,0.84)';
-  const rawTitle = card.title || '';
-  ctx.fillText(rawTitle.slice(0, 35) + (rawTitle.length > 35 ? '…' : ''), 26, 274);
+  // Footer headline (up to 2 crisp wrapped lines)
+  const titleFit = fitWrappedText(
+    ctx,
+    card.title || '',
+    MAX_W - 64,
+    2,
+    30,
+    22,
+    '500',
+    'Inter, sans-serif'
+  );
+  ctx.fillStyle = pal.light ? 'rgba(20,20,20,0.82)' : 'rgba(255,255,255,0.88)';
+  titleFit.lines.forEach((line, idx) => {
+    ctx.fillText(line, PAD, 530 + idx * (titleFit.fontSize * 1.24));
+  });
 
   ctx.textAlign = 'right';
-  ctx.font = '700 17px "JetBrains Mono", monospace';
+  ctx.font = '700 34px "JetBrains Mono", monospace';
   ctx.fillStyle = pal.ink;
-  ctx.fillText('→', W - 26, 274);
+  ctx.fillText('→', W - PAD, 550);
   ctx.textAlign = 'left';
 
   ctx.restore();
 
-  // Crisp edge rim
-  drawRoundedRect(ctx, 1.5, 1.5, W - 3, H - 3, 21);
-  ctx.strokeStyle = pal.light ? 'rgba(20,20,20,0.22)' : 'rgba(255,255,255,0.34)';
-  ctx.lineWidth = 2.4;
+  // Machined inner glass rim highlight
+  drawRoundedRect(ctx, 4, 4, W - 8, H - 8, R - 2);
+  ctx.strokeStyle = pal.light ? 'rgba(255,255,255,0.62)' : 'rgba(255,255,255,0.34)';
+  ctx.lineWidth = 4;
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = maxAniso;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
 
-// Warm luminous Martian terracotta sand texture for the 3D sculpted terrain
-function createTerrainTexture() {
-  const size = 512;
+// High-detail terracotta terrain texture with crisp wind ripples & mineral variation
+function createTerrainTexture(maxAniso) {
+  const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
 
-  // Rich bright burnt-orange base (no muddy dark tones!)
   const bg = ctx.createLinearGradient(0, 0, 0, size);
   bg.addColorStop(0, '#EA6D28');
-  bg.addColorStop(0.5, '#D95416');
+  bg.addColorStop(0.5, '#C94812');
   bg.addColorStop(1, '#F28B3C');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle horizontal wind-carved sand ripples
-  for (let i = 0; i < 42; i++) {
-    const y = (i / 42) * size;
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255, 204, 150, 0.16)' : 'rgba(130, 36, 8, 0.13)';
-    ctx.lineWidth = 3 + (i % 4) * 2;
+  for (let i = 0; i < 64; i++) {
+    const y = (i / 64) * size;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255, 214, 165, 0.14)' : 'rgba(90, 22, 4, 0.16)';
+    ctx.lineWidth = 4 + (i % 4) * 2.5;
     ctx.beginPath();
-    for (let x = 0; x <= size; x += 24) {
-      const wave = Math.sin((x / size) * Math.PI * 2 + i * 0.65) * 6;
+    for (let x = 0; x <= size; x += 28) {
+      const wave = Math.sin((x / size) * Math.PI * 2 + i * 0.65) * 9;
       if (x === 0) ctx.moveTo(x, y + wave);
       else ctx.lineTo(x, y + wave);
     }
     ctx.stroke();
   }
 
-  // Fine mineral grain speckles
-  for (let i = 0; i < 2400; i++) {
-    const x = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-    const y = (Math.sin(i * 78.233) * 19341.123) % 1;
-    const px = Math.abs(x) * size;
-    const py = Math.abs(y) * size;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,220,175,0.18)' : 'rgba(120,30,6,0.14)';
-    ctx.fillRect(px, py, 2, 2);
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1) * size;
+    const y = Math.abs((Math.sin(i * 78.233) * 19341.123) % 1) * size;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,224,185,0.18)' : 'rgba(95,22,4,0.18)';
+    ctx.fillRect(x, y, 2.5, 2.5);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(6, 5);
+  tex.repeat.set(7, 6);
   tex.needsUpdate = true;
   return tex;
 }
 
-// Soft rounded highlight frame canvas texture (reused on the single active card only)
+// Soft radial glow sprite for floating atmospheric dust & embers
+function createEmberTexture() {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255, 245, 224, 1)');
+  g.addColorStop(0.28, 'rgba(255, 180, 102, 0.72)');
+  g.addColorStop(0.65, 'rgba(249, 115, 22, 0.22)');
+  g.addColorStop(1, 'rgba(249, 115, 22, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createHighlightGlowTexture() {
-  const W = 256;
-  const H = 160;
+  const W = 320;
+  const H = 196;
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
   const ctx = c.getContext('2d');
-  drawRoundedRect(ctx, 8, 8, W - 16, H - 16, 18);
+  ctx.clearRect(0, 0, W, H);
+  drawRoundedRect(ctx, 12, 12, W - 24, H - 24, 22);
   ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 7;
+  ctx.lineWidth = 8;
   ctx.shadowColor = '#FFFFFF';
-  ctx.shadowBlur = 14;
+  ctx.shadowBlur = 18;
   ctx.stroke();
   const tex = new THREE.CanvasTexture(c);
   tex.needsUpdate = true;
   return tex;
 }
 
-// Remove horizontal root-motion drift (X/Z) on Mixamo Hips track while preserving subtle Y bounce
 function lockHipsRootMotion(clip, refPos) {
   const cloned = clip.clone();
   cloned.tracks.forEach((track) => {
@@ -238,10 +341,9 @@ function lockHipsRootMotion(clip, refPos) {
     const rz = refPos ? refPos.z : vals[2];
     const baseY = vals[1];
     for (let i = 0; i < vals.length; i += 3) {
-      vals[i] = rx; // lock X so feet never slide laterally
-      const dy = THREE.MathUtils.clamp(vals[i + 1] - baseY, -0.025, 0.025);
-      vals[i + 1] = ry + dy;
-      vals[i + 2] = rz; // lock Z so feet never drift forward/back
+      vals[i] = rx;
+      vals[i + 1] = ry + THREE.MathUtils.clamp(vals[i + 1] - baseY, -0.025, 0.025);
+      vals[i + 2] = rz;
     }
   });
   return cloned;
@@ -269,14 +371,22 @@ function easeOutCubic(t) {
 }
 
 /**
- * InteractiveWorld3D — Josh Character + 3-Row Curved Cylinder Wall.
+ * InteractiveWorld3D — Studio-Grade HiDPI Josh + Extruded 3D Beveled Plaque Wall.
+ *
+ * - DPR capped at 2, antialias, ACESFilmicToneMapping (1.12), SRGBColorSpace, PCFSoftShadowMap
+ * - Three-point studio lighting (warm shadow-casting key, cool back rim, soft hemisphere fill)
+ *   + low-intensity procedural `RoomEnvironment` IBL for realistic hair/suit/acrylic reflections
+ * - `anisotropy = min(16, max)` across Josh & 1024×624 plaque textures
+ * - Extruded `RoundedBoxGeometry` beveled acrylic plaques with glossy clearcoat front sheen
+ * - Layered mouse parallax (background sky, midground wall, foreground Josh) + 180 Z-layered embers
+ * - Continuous `idle` animation (no T-pose glitches!), clamped gaze tracking, centered split pair
  */
 export default function InteractiveWorld3D({
   cards = [],
   active = true,
   autoPlay = true,
   modalOpen = false,
-  panelSide = 'right', // 'left' | 'right' — Josh shifts opposite the open detail panel!
+  panelSide = 'right',
   focusRequest = null,
   onSelectCard,
   onDismissPanel,
@@ -328,13 +438,13 @@ export default function InteractiveWorld3D({
     const isPortrait = width / height < 0.85;
 
     const scene = new THREE.Scene();
-    const fogColor = new THREE.Color('#D95B1C');
+    const fogColor = new THREE.Color('#B84514');
     scene.background = fogColor;
-    scene.fog = new THREE.FogExp2('#D95B1C', 0.062);
+    scene.fog = new THREE.FogExp2('#B84514', 0.056);
 
-    const baseFov = isPortrait ? 52 : 44;
+    const baseFov = isPortrait ? 52 : 43;
     const camera = new THREE.PerspectiveCamera(baseFov, width / height, 0.1, 45);
-    camera.position.set(0, isPortrait ? 1.56 : 1.52, isPortrait ? 5.15 : 4.25);
+    camera.position.set(0, isPortrait ? 1.56 : 1.5, isPortrait ? 5.15 : 4.25);
     camera.lookAt(0, isPortrait ? 1.38 : 1.32, -0.6);
 
     let renderer;
@@ -354,13 +464,18 @@ export default function InteractiveWorld3D({
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Crisp HiDPI sharpness capped at DPR 2
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.12;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
+
+    const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 4);
 
     const disposables = [];
     const track = (d) => {
@@ -368,92 +483,152 @@ export default function InteractiveWorld3D({
       return d;
     };
 
-    // ─── WARM SUNSET SKY DOME ───
+    // ─── PROCEDURAL STUDIO IBL ENVIRONMENT (zero network fetch, realistic PBR sheen!) ───
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envRT.texture;
+    if ('environmentIntensity' in scene) scene.environmentIntensity = 0.44;
+    roomEnv.dispose();
+    pmrem.dispose();
+    track(envRT);
+
+    // ─── WARM SUNSET SKY DOME (subtle distant parallax layer!) ───
     const skyCanvas = document.createElement('canvas');
     skyCanvas.width = 16;
     skyCanvas.height = 256;
     const skCtx = skyCanvas.getContext('2d');
     const skGrad = skCtx.createLinearGradient(0, 0, 0, 256);
-    skGrad.addColorStop(0.0, '#7B2B0E');
-    skGrad.addColorStop(0.32, '#C84C17');
-    skGrad.addColorStop(0.56, '#F27D2C');
-    skGrad.addColorStop(0.75, '#E4641F');
-    skGrad.addColorStop(1.0, '#B94212');
+    skGrad.addColorStop(0.0, '#4A1808');   // deeper zenith for higher foreground contrast
+    skGrad.addColorStop(0.28, '#9A3412');
+    skGrad.addColorStop(0.55, '#E46822');  // glowing sunlit horizon band
+    skGrad.addColorStop(0.75, '#C84E16');
+    skGrad.addColorStop(1.0, '#7A250A');
     skCtx.fillStyle = skGrad;
     skCtx.fillRect(0, 0, 16, 256);
     const skyTex = track(new THREE.CanvasTexture(skyCanvas));
     skyTex.colorSpace = THREE.SRGBColorSpace;
-    const skyGeo = track(new THREE.SphereGeometry(28, 24, 16));
-    const skyMat = track(
-      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+    const skyMesh = new THREE.Mesh(
+      track(new THREE.SphereGeometry(28, 24, 16)),
+      track(new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false }))
     );
-    scene.add(new THREE.Mesh(skyGeo, skyMat));
+    scene.add(skyMesh);
 
-    // ─── WARM BRIGHT STUDIO + RIM LIGHTING ───
-    scene.add(new THREE.HemisphereLight('#FFEBD6', '#E06824', 1.45));
+    // ─── THREE-POINT CINEMATIC STUDIO LIGHTING ───
+    // 1. Soft hemisphere ambient fill (warm sky, deep terracotta bounce)
+    scene.add(new THREE.HemisphereLight('#FFE4CC', '#5E1E08', 0.92));
 
-    const keyLight = new THREE.DirectionalLight('#FFF1E0', 2.25);
-    keyLight.position.set(-2.4, 4.4, 4.4);
+    // 2. Warm key directional light casting soft PCF shadows onto terrain!
+    const keyLight = new THREE.DirectionalLight('#FFF0DC', 2.45);
+    keyLight.position.set(-2.8, 5.2, 4.6);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 16;
+    keyLight.shadow.camera.left = -3.4;
+    keyLight.shadow.camera.right = 3.4;
+    keyLight.shadow.camera.top = 3.6;
+    keyLight.shadow.camera.bottom = -2.2;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.radius = 4;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#FFAA4D', 3.2);
-    rimLight.position.set(2.8, 2.9, -3.2);
+    // 3. Subtle cool rim/back light behind Josh to separate silhouette crisply from warm rocks!
+    const rimLight = new THREE.DirectionalLight('#93C5FD', 1.95);
+    rimLight.position.set(3.2, 2.9, -3.6);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight('#D8E6FF', 0.62);
-    fillLight.position.set(3.2, 1.8, 2.8);
-    scene.add(fillLight);
+    // Warm edge kiss on opposite side + subtle low orange bounce near boots
+    const warmEdge = new THREE.DirectionalLight('#FDBA74', 0.85);
+    warmEdge.position.set(-3.4, 2.2, -2.8);
+    scene.add(warmEdge);
 
-    // ─── SCULPTED WARM BRIGHT ORANGE TERRAIN ───
-    const terrainTex = track(createTerrainTexture());
-    const terrainGeo = track(new THREE.PlaneGeometry(34, 28, 44, 34));
+    const groundBounce = new THREE.PointLight('#FB923C', 1.25, 9);
+    groundBounce.position.set(0, 0.45, 1.8);
+    scene.add(groundBounce);
+
+    // ─── SCULPTED TERRACOTTA TERRAIN (receives soft PCF shadow!) ───
+    const terrainTex = track(createTerrainTexture(maxAniso));
+    const terrainGeo = track(new THREE.PlaneGeometry(34, 28, 48, 36));
     terrainGeo.rotateX(-Math.PI / 2);
     const posAttr = terrainGeo.attributes.position;
     for (let i = 0; i < posAttr.count; i++) {
       const x = posAttr.getX(i);
       const z = posAttr.getZ(i);
       const distFromPad = Math.hypot(x, z - 0.35);
-      const mask = THREE.MathUtils.smoothstep(distFromPad, 1.25, 4.8);
+      const mask = THREE.MathUtils.smoothstep(distFromPad, 1.35, 5.0);
       const dunes =
-        Math.sin(x * 0.42 + 0.8) * Math.cos(z * 0.38) * 0.48 +
+        Math.sin(x * 0.42 + 0.8) * Math.cos(z * 0.38) * 0.52 +
         Math.sin(x * 0.95 - z * 0.65) * 0.16 +
-        Math.max(0, (-z - 3.6) * 0.18);
+        Math.max(0, (-z - 3.4) * 0.2);
       posAttr.setY(i, dunes * mask - 0.005);
     }
     terrainGeo.computeVertexNormals();
     const terrainMat = track(
       new THREE.MeshStandardMaterial({
         map: terrainTex,
-        color: '#F48C42',
-        roughness: 0.92,
-        metalness: 0.02,
+        color: '#EB7D34',
+        roughness: 0.9,
+        metalness: 0.04,
+        envMapIntensity: 0.25,
       })
     );
     const terrain = new THREE.Mesh(terrainGeo, terrainMat);
-    terrain.position.y = 0;
+    terrain.receiveShadow = true;
     scene.add(terrain);
 
-    // Soft contact shadow disc
+    // Soft grounded contact shadow right beneath Josh's shoes
     const shadowCanvas = document.createElement('canvas');
     shadowCanvas.width = 128;
     shadowCanvas.height = 128;
     const sctx = shadowCanvas.getContext('2d');
     const sg = sctx.createRadialGradient(64, 64, 6, 64, 64, 58);
-    sg.addColorStop(0, 'rgba(65, 20, 4, 0.62)');
-    sg.addColorStop(0.5, 'rgba(85, 26, 6, 0.28)');
-    sg.addColorStop(1, 'rgba(120, 40, 10, 0)');
+    sg.addColorStop(0, 'rgba(32, 8, 2, 0.78)');
+    sg.addColorStop(0.5, 'rgba(55, 16, 4, 0.36)');
+    sg.addColorStop(1, 'rgba(85, 24, 6, 0)');
     sctx.fillStyle = sg;
     sctx.fillRect(0, 0, 128, 128);
     const shadowTex = track(new THREE.CanvasTexture(shadowCanvas));
     const charShadow = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(1.18, 0.88)),
+      track(new THREE.PlaneGeometry(1.26, 0.92)),
       track(new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }))
     );
     charShadow.rotation.x = -Math.PI / 2;
     charShadow.position.set(0, 0.008, 0.35);
     scene.add(charShadow);
 
-    // Speed arc rings
+    // ─── FLOATING ATMOSPHERIC DUST & WARM EMBERS (multi-depth 3D volume!) ───
+    const PARTICLE_COUNT = 180;
+    const pPositions = new Float32Array(PARTICLE_COUNT * 3);
+    const pSpeeds = new Float32Array(PARTICLE_COUNT);
+    const pPhases = new Float32Array(PARTICLE_COUNT);
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      // Spread both BEHIND (z down to -3.6) and IN FRONT of Josh (z up to +2.8)!
+      pPositions[i * 3] = (Math.random() - 0.5) * 9.5;
+      pPositions[i * 3 + 1] = Math.random() * 4.4 + 0.12;
+      pPositions[i * 3 + 2] = (Math.random() - 0.5) * 6.4 - 0.4;
+      pSpeeds[i] = 0.08 + Math.random() * 0.2;
+      pPhases[i] = Math.random() * Math.PI * 2;
+    }
+    const pGeo = track(new THREE.BufferGeometry());
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    const emberTex = track(createEmberTexture());
+    const pMat = track(
+      new THREE.PointsMaterial({
+        map: emberTex,
+        size: 0.085,
+        transparent: true,
+        opacity: 0.62,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+      })
+    );
+    const embers = new THREE.Points(pGeo, pMat);
+    scene.add(embers);
+
+    // Subtle fast-spin speed arc rings (opacity strictly 0 when slow/idle)
     const speedRingGroup = new THREE.Group();
     speedRingGroup.position.set(0, 1.72, CYLINDER_CENTER_Z);
     const speedRingMat = track(
@@ -474,13 +649,27 @@ export default function InteractiveWorld3D({
     });
     scene.add(speedRingGroup);
 
-    // ─── 3-ROW CURVED CYLINDER WALL ───
+    // ─── 3-ROW CURVED WALL OF BEVELED 3D ACRYLIC PLAQUES ───
     const wallPivot = new THREE.Group();
     wallPivot.position.set(0, 0, CYLINDER_CENTER_Z);
     scene.add(wallPivot);
 
-    const cardGeo = track(new THREE.PlaneGeometry(1.56, 0.95));
-    const glowGeo = track(new THREE.PlaneGeometry(1.68, 1.07));
+    // Shared 3D extruded beveled slab + crisp front face plane + highlight halo
+    const plaqueBodyGeo = track(new RoundedBoxGeometry(CARD_W + 0.036, CARD_H + 0.036, CARD_DEPTH, 3, 0.048));
+    const plaqueBodyMat = track(
+      new THREE.MeshPhysicalMaterial({
+        color: '#1C1412',
+        roughness: 0.24,
+        metalness: 0.42,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.16,
+        envMapIntensity: 1.0,
+        transparent: true,
+        opacity: 1,
+      })
+    );
+    const frontGeo = track(new THREE.PlaneGeometry(CARD_W, CARD_H));
+    const glowGeo = track(new THREE.PlaneGeometry(CARD_W + 0.18, CARD_H + 0.18));
     const glowTex = track(createHighlightGlowTexture());
 
     const activeHaloMat = track(
@@ -493,7 +682,7 @@ export default function InteractiveWorld3D({
       })
     );
     const activeHalo = new THREE.Mesh(glowGeo, activeHaloMat);
-    activeHalo.position.z = -0.015;
+    activeHalo.position.z = CARD_DEPTH * 0.5 + 0.008;
 
     const cardEntries = [];
     const angleStep = (Math.PI * 2) / CYLINDER_COLS;
@@ -520,27 +709,38 @@ export default function InteractiveWorld3D({
 
         const anchor = new THREE.Group();
         anchor.position.set(x, baseY, z);
-        anchor.rotation.y = -angle;
+        // Slightly stronger inward concave facing angle for dramatic perspective wrap!
+        anchor.rotation.y = -angle * 1.06;
         wallPivot.add(anchor);
 
-        const tex = createPosterTexture(cardData, slotIndex);
-        const mat = track(
-          new THREE.MeshStandardMaterial({
+        const tex = createPosterTexture(cardData, slotIndex, maxAniso);
+        // Per-card material for independent opacity dimming & crisp clearcoat acrylic sheen
+        const bodyMat = track(plaqueBodyMat.clone());
+        const bodyMesh = new THREE.Mesh(plaqueBodyGeo, bodyMat);
+        bodyMesh.userData = { slotIndex };
+
+        const frontMat = track(
+          new THREE.MeshPhysicalMaterial({
             map: tex,
             transparent: true,
             opacity: 1,
-            roughness: 0.42,
-            metalness: 0.05,
-            emissive: new THREE.Color('#221108'),
+            alphaTest: 0.04,
+            roughness: 0.34,
+            metalness: 0.04,
+            clearcoat: 0.58,
+            clearcoatRoughness: 0.2,
+            envMapIntensity: 0.55,
+            emissive: new THREE.Color('#160A05'),
             emissiveIntensity: 0.14,
-            side: THREE.DoubleSide,
           })
         );
-        const mesh = new THREE.Mesh(cardGeo, mat);
-        mesh.userData = { slotIndex };
+        const frontMesh = new THREE.Mesh(frontGeo, frontMat);
+        frontMesh.position.z = CARD_DEPTH * 0.5 + 0.002;
+        frontMesh.userData = { slotIndex };
 
         const holder = new THREE.Group();
-        holder.add(mesh);
+        holder.add(bodyMesh);
+        holder.add(frontMesh);
         scene.add(holder);
 
         cardEntries.push({
@@ -551,12 +751,13 @@ export default function InteractiveWorld3D({
           baseY,
           anchor,
           holder,
-          mesh,
-          mat,
+          mesh: frontMesh,
+          bodyMesh,
+          bodyMat,
+          mat: frontMat,
           tex,
           card: cardData,
           opacity: 1,
-          selectBlend: 0,
           hoverBlend: 0,
           bobPhase: slotIndex * 0.67,
         });
@@ -579,7 +780,7 @@ export default function InteractiveWorld3D({
       cardEntries.forEach((entry, i) => {
         const nextCard = incoming[i % incoming.length];
         entry.card = nextCard;
-        const nextTex = createPosterTexture(nextCard, i);
+        const nextTex = createPosterTexture(nextCard, i, maxAniso);
         entry.tex.dispose();
         entry.tex = nextTex;
         entry.mat.map = nextTex;
@@ -587,86 +788,23 @@ export default function InteractiveWorld3D({
       });
     };
 
-    // ─── CHARACTER ("Josh" via optimized /models/josh.glb, fallback /character.glb) ───
+    // ─── CHARACTER ("Josh" with max anisotropy, proper color spaces & shadows!) ───
     const charRoot = new THREE.Group();
     charRoot.position.set(0, 0, 0.35);
     scene.add(charRoot);
 
     let mixer = null;
-    let usingFallback = false;
     const actions = {};
-    const bones = {}; // spine2, neck, head for cursor-following gaze tracking
-    let currentAnim = 'idle';
-    let turnState = {
-      active: false,
-      name: null,
-      phase: 'none',
-      holdTimer: 0,
-      maxTime: 0.42,
-    };
-
-    const startTurn = (clipName, fraction = 0.46) => {
-      if (!mixer || !actions[clipName]) return;
-      const act = actions[clipName];
-      const idleAct = actions.idle;
-      const clipDur = act.getClip().duration || 1.0;
-
-      Object.entries(actions).forEach(([k, a]) => {
-        if (k !== clipName && k !== 'idle') a.fadeOut(0.24);
-      });
-
-      turnState = {
-        active: true,
-        name: clipName,
-        phase: 'in',
-        holdTimer: 0,
-        maxTime: Math.min(clipDur * fraction, 0.52),
-      };
-
-      act.stop();
-      act.reset();
-      act.setLoop(THREE.LoopOnce, 1);
-      act.clampWhenFinished = true;
-      act.timeScale = 1.05;
-      act.enabled = true;
-      act.setEffectiveWeight(1);
-      act.fadeIn(0.26).play();
-      if (idleAct) idleAct.fadeOut(0.26);
-      currentAnim = clipName;
-    };
-
-    const returnToIdle = () => {
-      if (!mixer || !actions.idle) return;
-      if (turnState.active && turnState.phase !== 'out') {
-        const act = actions[turnState.name];
-        if (act) {
-          act.paused = false;
-          act.timeScale = -1.25;
-          turnState.phase = 'out';
-          return;
-        }
-      }
-      if (currentAnim !== 'idle') {
-        const prev = actions[currentAnim];
-        const idleAct = actions.idle;
-        idleAct.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).fadeIn(0.32).play();
-        if (prev) prev.fadeOut(0.32);
-        currentAnim = 'idle';
-      }
-      turnState.active = false;
-      turnState.phase = 'none';
-    };
+    const bones = {}; // Spine2, Neck, Head for continuous damped gaze tracking
 
     const finishSetupModel = (gltf, isFallback) => {
-      usingFallback = isFallback;
       const model = gltf.scene;
 
       model.updateMatrixWorld(true);
       const rawBox = new THREE.Box3().setFromObject(model);
       const rawHeight = Math.max(0.1, rawBox.max.y - rawBox.min.y);
       const targetHeight = 1.72;
-      const scaleFactor = targetHeight / rawHeight;
-      model.scale.setScalar(scaleFactor);
+      model.scale.setScalar(targetHeight / rawHeight);
       model.updateMatrixWorld(true);
       const scaledBox = new THREE.Box3().setFromObject(model);
       model.position.y -= scaledBox.min.y;
@@ -680,19 +818,38 @@ export default function InteractiveWorld3D({
         }
         if (node.isMesh) {
           node.frustumCulled = false;
+          node.castShadow = true;
+          node.receiveShadow = false;
           const mats = Array.isArray(node.material) ? node.material : [node.material];
           mats.forEach((m) => {
             if (!m) return;
+            // Apply max anisotropy & exact sRGB / Linear color spaces on all textures
+            if (m.map) {
+              m.map.anisotropy = maxAniso;
+              m.map.colorSpace = THREE.SRGBColorSpace;
+              m.map.needsUpdate = true;
+            }
+            if (m.normalMap) {
+              m.normalMap.anisotropy = maxAniso;
+              m.normalMap.colorSpace = THREE.NoColorSpace;
+              m.normalMap.needsUpdate = true;
+            }
+            if (m.emissiveMap) {
+              m.emissiveMap.anisotropy = maxAniso;
+              m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+            }
+
             if (isFallback) {
               if (m.name?.includes('Joints')) {
                 m.color.set('#28201C');
-                m.metalness = 0.32;
-                m.roughness = 0.4;
+                m.metalness = 0.36;
+                m.roughness = 0.38;
               } else {
                 m.color.set('#F5EAE0');
                 m.metalness = 0.08;
-                m.roughness = 0.48;
+                m.roughness = 0.44;
               }
+              m.envMapIntensity = 0.7;
             } else {
               const nm = (m.name || '').toLowerCase();
               if (nm.includes('hair')) {
@@ -701,14 +858,18 @@ export default function InteractiveWorld3D({
                 m.depthWrite = true;
                 m.side = THREE.DoubleSide;
                 m.metalness = 0.0;
-                m.roughness = 0.72;
+                m.roughness = 0.58;
+                m.envMapIntensity = 0.88;
               } else {
+                // Fix Mixamo inverted Glossiness-as-Roughness map so skin & suit stay crisp matte-satin
                 m.roughnessMap = null;
                 m.metalnessMap = null;
-                m.metalness = 0.0;
-                m.roughness = 0.76;
-                m.emissive = new THREE.Color('#2B1005');
-                m.emissiveIntensity = 0.08;
+                m.metalness = 0.04;
+                m.roughness = 0.68;
+                if (m.normalScale) m.normalScale.set(1.15, 1.15);
+                m.envMapIntensity = 0.68;
+                m.emissive = new THREE.Color('#220B03');
+                m.emissiveIntensity = 0.06;
               }
             }
             m.needsUpdate = true;
@@ -723,18 +884,13 @@ export default function InteractiveWorld3D({
         mixer = new THREE.AnimationMixer(model);
         const idleRaw = rawClips.find((c) => c.name.toLowerCase() === 'idle') || rawClips[0];
         const hipsRef = getHipsBaseline(idleRaw);
-
         rawClips.forEach((raw) => {
-          const key = raw.name.toLowerCase();
           const fixedClip = lockHipsRootMotion(raw, hipsRef);
-          const action = mixer.clipAction(fixedClip);
-          actions[key] = action;
+          actions[raw.name.toLowerCase()] = mixer.clipAction(fixedClip);
         });
-
         if (actions.idle) {
           actions.idle.setLoop(THREE.LoopRepeat, Infinity);
-          actions.idle.play();
-          currentAnim = 'idle';
+          actions.idle.setEffectiveWeight(1).play();
         }
       }
 
@@ -761,10 +917,9 @@ export default function InteractiveWorld3D({
       (gltf) => finishSetupModel(gltf, false),
       (evt) => {
         if (evt.total > 0) {
-          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
           callbacksRef.current.onLoadStatus?.({
             loading: true,
-            progress: pct,
+            progress: Math.min(99, Math.round((evt.loaded / evt.total) * 100)),
             usingFallback: false,
             modelName: 'Josh',
             error: null,
@@ -790,11 +945,11 @@ export default function InteractiveWorld3D({
       }
     );
 
+    // ─── MOTION, PARALLAX, GAZE & SPLIT-VIEW STATE ───
     const motion = {
       wallAngle: 0,
       angularVel: 0,
       targetAngle: null,
-      idleDriftDir: 1,
       dragging: false,
       dragMoved: false,
       dragStartX: 0,
@@ -803,18 +958,18 @@ export default function InteractiveWorld3D({
       spinEffect: 0,
       pointerX: 0,
       pointerY: 0,
-      // Smoothly damped cursor/panel gaze state (no jitter!)
+      parallaxX: 0,
+      parallaxY: 0,
       gazeYaw: 0,
       gazePitch: 0,
-      splitBlend: 0, // 0 = centered default, 1 = side-by-side split view
+      splitBlend: 0,
     };
 
     const sel = {
       selectedSlot: -1,
       hoveredSlot: -1,
-      side: 1, // +1 = detail panel on RIGHT (Josh shifts LEFT), -1 = panel on LEFT (Josh shifts RIGHT)
+      side: 1,
       glideProgress: 0,
-      pendingOpen: false,
       state: 'idle',
     };
 
@@ -826,28 +981,18 @@ export default function InteractiveWorld3D({
 
       const wp = new THREE.Vector3();
       entry.anchor.getWorldPosition(wp);
-      // Place the detail panel on the side the card was clicked (or forced side), Josh shifts OPPOSITE!
       sel.side = forcedSide ? (forcedSide === 'left' ? -1 : 1) : wp.x < -0.08 ? -1 : 1;
       sel.selectedSlot = idx;
       sel.glideProgress = 0;
-      sel.pendingOpen = openModal;
       sel.state = 'gliding';
 
-      // Align cylinder smoothly to bring card gracefully toward focus
-      const desiredAngle = -entry.angle + sel.side * 0.25;
+      const desiredAngle = -entry.angle + sel.side * 0.24;
       motion.targetAngle = motion.wallAngle + shortestAngleDiff(motion.wallAngle, desiredAngle);
       motion.angularVel = 0;
 
       if (activeHalo.parent) activeHalo.parent.remove(activeHalo);
       entry.holder.add(activeHalo);
       activeHaloMat.color.set(entry.card.category === 'funding' ? '#FCD34D' : '#34D399');
-
-      // Josh faces subtly toward the open detail panel (viewer-RIGHT = turn_left, viewer-LEFT = turn_right)
-      if (!usingFallback) {
-        startTurn(sel.side > 0 ? 'turn_left' : 'turn_right', 0.42);
-      } else {
-        startTurn('idle');
-      }
 
       callbacksRef.current.onActiveCardChange?.({
         card: entry.card,
@@ -856,9 +1001,7 @@ export default function InteractiveWorld3D({
       });
       notifyPhase('approaching');
 
-      // Trigger side-by-side split transition right away so Josh slides opposite as panel enters!
       if (openModal) {
-        sel.pendingOpen = false;
         callbacksRef.current.onSelectCard?.(entry.card, sel.side > 0 ? 'right' : 'left');
       }
     };
@@ -866,14 +1009,13 @@ export default function InteractiveWorld3D({
     const clearSelection = () => {
       if (sel.selectedSlot === -1) return;
       sel.state = 'returning';
-      sel.pendingOpen = false;
       motion.targetAngle = null;
-      returnToIdle();
       notifyPhase('idle');
     };
 
     const raycaster = new THREE.Raycaster();
     const mouseNDC = new THREE.Vector2(0, 0);
+    const pickTargets = cardEntries.flatMap((c) => [c.mesh, c.bodyMesh]);
 
     const onPointerDown = (e) => {
       if (!activeRef.current) return;
@@ -898,16 +1040,10 @@ export default function InteractiveWorld3D({
         const dx = e.clientX - motion.lastPointerX;
         const now = performance.now();
         const dtMs = Math.max(8, now - motion.lastPointerTime);
-        if (Math.abs(e.clientX - motion.dragStartX) > 6) {
-          motion.dragMoved = true;
-        }
+        if (Math.abs(e.clientX - motion.dragStartX) > 6) motion.dragMoved = true;
         const deltaAngle = (dx / Math.max(320, rect.width)) * 2.55;
         motion.wallAngle += deltaAngle;
-        motion.angularVel = THREE.MathUtils.lerp(
-          motion.angularVel,
-          deltaAngle / (dtMs / 1000),
-          0.45
-        );
+        motion.angularVel = THREE.MathUtils.lerp(motion.angularVel, deltaAngle / (dtMs / 1000), 0.45);
         motion.lastPointerX = e.clientX;
         motion.lastPointerTime = now;
         return;
@@ -915,10 +1051,7 @@ export default function InteractiveWorld3D({
 
       if (!activeRef.current) return;
       raycaster.setFromCamera(mouseNDC, camera);
-      const hits = raycaster.intersectObjects(
-        cardEntries.map((c) => c.mesh),
-        false
-      );
+      const hits = raycaster.intersectObjects(pickTargets, false);
       if (hits.length > 0) {
         const hitIdx = hits[0].object.userData.slotIndex;
         if (sel.hoveredSlot !== hitIdx) {
@@ -935,26 +1068,18 @@ export default function InteractiveWorld3D({
       if (!motion.dragging) return;
       motion.dragging = false;
       container.style.cursor = sel.hoveredSlot !== -1 ? 'pointer' : modalOpenRef.current ? 'default' : 'grab';
-
       if (motion.dragMoved) return;
 
       const rect = container.getBoundingClientRect();
       mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(mouseNDC, camera);
-      const hits = raycaster.intersectObjects(
-        cardEntries.map((c) => c.mesh),
-        false
-      );
+      const hits = raycaster.intersectObjects(pickTargets, false);
       if (hits.length > 0 && !modalOpenRef.current) {
-        const hitIdx = hits[0].object.userData.slotIndex;
-        selectSlot(hitIdx, { openModal: true });
+        selectSlot(hits[0].object.userData.slotIndex, { openModal: true });
       } else if (hits.length > 0 && modalOpenRef.current) {
-        // Clicking another card while panel is open smoothly switches to it!
-        const hitIdx = hits[0].object.userData.slotIndex;
-        selectSlot(hitIdx, { openModal: true, forcedSide: panelSideRef.current });
+        selectSlot(hits[0].object.userData.slotIndex, { openModal: true, forcedSide: panelSideRef.current });
       } else if (modalOpenRef.current) {
-        // Clicking outside on empty 3D space dismisses the split panel cleanly!
         callbacksRef.current.onDismissPanel?.();
       } else if (sel.selectedSlot !== -1) {
         clearSelection();
@@ -983,9 +1108,9 @@ export default function InteractiveWorld3D({
       const h = container.clientHeight || 320;
       const portrait = w / h < 0.85;
       camera.aspect = w / h;
-      camera.fov = portrait ? 52 : 44;
+      camera.fov = portrait ? 52 : 43;
       camera.position.z = portrait ? 5.15 : 4.25;
-      camera.position.y = portrait ? 1.56 : 1.52;
+      camera.position.y = portrait ? 1.56 : 1.5;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     });
@@ -1007,19 +1132,20 @@ export default function InteractiveWorld3D({
     const lookTargetQuat = new THREE.Quaternion();
     const cardNormal = new THREE.Vector3();
     const axisY = new THREE.Vector3(0, 1, 0);
-    const axisX = new THREE.Vector3(1, 0, 0);
+    const baseRight = new THREE.Vector3(1, 0, 0);
+    const charRight = new THREE.Vector3(1, 0, 0);
     const boneWorldQ = new THREE.Quaternion();
     const parentWorldQ = new THREE.Quaternion();
     const deltaWorldQ = new THREE.Quaternion();
     const qYaw = new THREE.Quaternion();
     const qPitch = new THREE.Quaternion();
 
-    // Helper: apply natural world-space yaw/pitch offset onto a Mixamo bone AFTER mixer.update!
     const applyGazeOffset = (bone, yaw, pitch) => {
       if (!bone || !bone.parent) return;
       if (Math.abs(yaw) < 0.0005 && Math.abs(pitch) < 0.0005) return;
+      charRight.copy(baseRight).applyQuaternion(charRoot.quaternion);
       qYaw.setFromAxisAngle(axisY, yaw);
-      qPitch.setFromAxisAngle(axisX, -pitch); // -pitch tilts +Z forward gaze UP toward +Y!
+      qPitch.setFromAxisAngle(charRight, -pitch);
       deltaWorldQ.multiplyQuaternions(qYaw, qPitch);
       bone.getWorldQuaternion(boneWorldQ);
       bone.parent.getWorldQuaternion(parentWorldQ);
@@ -1048,6 +1174,14 @@ export default function InteractiveWorld3D({
         selectSlot(cmd.slotIndex, { openModal: Boolean(cmd.openModal) });
       }
 
+      // ─── SMOOTH MULTI-LAYER PARALLAX ───
+      motion.parallaxX = THREE.MathUtils.lerp(motion.parallaxX, motion.pointerX, Math.min(1, dt * 4.2));
+      motion.parallaxY = THREE.MathUtils.lerp(motion.parallaxY, motion.pointerY, Math.min(1, dt * 4.2));
+      // Layer 1: distant sky moves very gently
+      skyMesh.rotation.y = motion.parallaxX * 0.06;
+      skyMesh.rotation.x = motion.parallaxY * 0.025;
+
+      // ─── 1. CYLINDER SPIN INERTIA + LAYER 2 MIDGROUND PARALLAX ───
       if (!motion.dragging) {
         if (motion.targetAngle !== null) {
           const diff = motion.targetAngle - motion.wallAngle;
@@ -1060,116 +1194,93 @@ export default function InteractiveWorld3D({
           }
         } else {
           motion.wallAngle += motion.angularVel * dt;
-          const damp = Math.pow(0.92, dt * 60);
-          motion.angularVel *= damp;
-
-          const isIdleSpin =
+          motion.angularVel *= Math.pow(0.92, dt * 60);
+          if (
             autoPlayRef.current &&
             !modalOpenRef.current &&
             sel.state === 'idle' &&
-            Math.abs(motion.angularVel) < 0.06;
-          if (isIdleSpin) {
-            const driftTarget = 0.042 * motion.idleDriftDir;
-            motion.angularVel = THREE.MathUtils.lerp(motion.angularVel, driftTarget, dt * 1.4);
+            Math.abs(motion.angularVel) < 0.06
+          ) {
+            motion.angularVel = THREE.MathUtils.lerp(motion.angularVel, 0.04, dt * 1.4);
           }
         }
       }
 
       wallPivot.rotation.y = motion.wallAngle;
+      wallPivot.position.x = THREE.MathUtils.lerp(wallPivot.position.x, motion.parallaxX * -0.18, dt * 4.0);
+      wallPivot.position.y = THREE.MathUtils.lerp(wallPivot.position.y, motion.parallaxY * -0.06, dt * 4.0);
 
       const speedAbs = Math.abs(motion.angularVel);
       const targetSpinFx = THREE.MathUtils.clamp((speedAbs - 0.35) / 2.2, 0, 1);
       motion.spinEffect = THREE.MathUtils.lerp(motion.spinEffect, targetSpinFx, dt * 7);
-      wallPivot.rotation.z = THREE.MathUtils.clamp(motion.angularVel * 0.015, -0.045, 0.045);
-      speedRingMat.opacity = motion.spinEffect * 0.34;
+      wallPivot.rotation.z = THREE.MathUtils.clamp(motion.angularVel * 0.015, -0.04, 0.04);
+      speedRingMat.opacity = motion.spinEffect * 0.3;
       speedRingGroup.rotation.y += motion.angularVel * dt * 1.8;
 
+      // ─── 2. FLOATING ATMOSPHERIC DUST & EMBERS ───
+      const pArr = pGeo.attributes.position.array;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        pArr[i * 3 + 1] += pSpeeds[i] * dt;
+        pArr[i * 3] += Math.sin(elapsed * 0.65 + pPhases[i]) * 0.07 * dt;
+        if (pArr[i * 3 + 1] > 4.6) pArr[i * 3 + 1] = 0.08;
+      }
+      pGeo.attributes.position.needsUpdate = true;
+      embers.position.x = motion.parallaxX * 0.14;
+
+      // ─── 3. SPLIT TRANSITION & LAYER 3 FOREGROUND JOSH PARALLAX ───
       const curPortrait = (container.clientWidth || 1) / (container.clientHeight || 1) < 0.85;
-      // Smoothly blend split-view transition (0 = centered hero, 1 = Josh shifted opposite detail panel!)
       const splitTarget = modalOpenRef.current ? 1 : 0;
       motion.splitBlend = THREE.MathUtils.lerp(motion.splitBlend, splitTarget, Math.min(1, dt * 5.2));
       const sideSign = modalOpenRef.current
         ? (panelSideRef.current === 'left' ? -1 : 1)
         : sel.side;
 
-      const desiredFov = (curPortrait ? 52 : 44) + motion.spinEffect * 4.8 + motion.splitBlend * 2.2;
+      const desiredFov = (curPortrait ? 52 : 43) + motion.spinEffect * 4.2 + motion.splitBlend * 1.4;
       if (Math.abs(camera.fov - desiredFov) > 0.04) {
         camera.fov = desiredFov;
         camera.updateProjectionMatrix();
       }
 
-      // Shift Josh smoothly to the side opposite the open detail panel (and keep grounded!)
-      const targetCharX = curPortrait ? 0 : -sideSign * 1.18 * motion.splitBlend;
-      const targetCharZ = 0.35 + (curPortrait ? -0.35 * motion.splitBlend : 0.25 * motion.splitBlend);
-      charRoot.position.x = THREE.MathUtils.lerp(charRoot.position.x, targetCharX, Math.min(1, dt * 5.5));
-      charRoot.position.z = THREE.MathUtils.lerp(charRoot.position.z, targetCharZ, Math.min(1, dt * 5.5));
+      const parallaxCharX = curPortrait ? 0 : motion.parallaxX * 0.07 * (1 - motion.splitBlend * 0.6);
+      const targetCharX = (curPortrait ? 0 : -sideSign * 0.62 * motion.splitBlend) + parallaxCharX;
+      const targetCharZ = 0.35 + (curPortrait ? -0.3 * motion.splitBlend : 0.14 * motion.splitBlend);
+      charRoot.position.x = THREE.MathUtils.lerp(charRoot.position.x, targetCharX, Math.min(1, dt * 5.2));
+      charRoot.position.z = THREE.MathUtils.lerp(charRoot.position.z, targetCharZ, Math.min(1, dt * 5.2));
       charShadow.position.set(charRoot.position.x, 0.008, charRoot.position.z);
 
+      // Continuous idle animation — never interrupted or reset!
       if (mixer) {
-        mixer.update(dt);
-        if (turnState.active && actions[turnState.name]) {
-          const act = actions[turnState.name];
-          if (turnState.phase === 'in' && act.time >= turnState.maxTime) {
-            act.time = turnState.maxTime;
-            act.paused = true;
-            turnState.phase = 'hold';
-            turnState.holdTimer = 0;
-          } else if (turnState.phase === 'hold') {
-            turnState.holdTimer += dt;
-            // Hold pose while panel is open; auto-relax only for quick Prev/Next previews!
-            if (sel.state === 'showcasing' && !modalOpenRef.current && turnState.holdTimer > 2.2) {
-              returnToIdle();
-            }
-          } else if (turnState.phase === 'out' && act.time <= 0.02) {
-            act.stop();
-            act.paused = false;
-            act.timeScale = 1;
-            if (actions.idle) {
-              actions.idle.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).fadeIn(0.28).play();
-            }
-            currentAnim = 'idle';
-            turnState.active = false;
-            turnState.phase = 'none';
-          }
+        if (actions.idle && !actions.idle.isRunning()) {
+          actions.idle.setEffectiveWeight(1).play();
         }
+        mixer.update(dt);
       }
 
-      if (usingFallback) {
-        const targetYaw = modalOpenRef.current
-          ? sideSign * 0.36
-          : sel.state === 'gliding' || sel.state === 'showcasing'
-            ? sel.side * 0.42
-            : 0;
-        charRoot.rotation.y = THREE.MathUtils.lerp(charRoot.rotation.y, targetYaw, dt * 4.5);
-      } else {
-        // Gentle torso orientation toward the open detail panel or mouse pointer
-        const baseYaw = modalOpenRef.current ? sideSign * 0.14 : motion.pointerX * 0.06;
-        charRoot.rotation.y = THREE.MathUtils.lerp(charRoot.rotation.y, baseYaw, dt * 2.8);
-      }
+      const targetBodyYaw = modalOpenRef.current
+        ? sideSign * 0.36
+        : sel.state === 'gliding' || sel.state === 'showcasing'
+          ? THREE.MathUtils.clamp(sel.side * 0.28, -0.42, 0.42)
+          : THREE.MathUtils.clamp(motion.pointerX * 0.1, -0.14, 0.14);
+      charRoot.rotation.y = THREE.MathUtils.lerp(charRoot.rotation.y, targetBodyYaw, Math.min(1, dt * 4.5));
 
-      // ─── CURSOR-FOLLOWING GAZE TRACKING (Spine2 -> Neck -> Head layered, clamped & damped!) ───
-      // Note: Mixamo Ch23 Josh has no separate eye bones, so we track via hierarchical neck/head/spine2.
-      const cursorYawTarget = THREE.MathUtils.clamp(motion.pointerX * 0.44, -0.44, 0.44);
-      const cursorPitchTarget = THREE.MathUtils.clamp(motion.pointerY * 0.24, -0.22, 0.26);
-      // When detail panel is open, softly bias gaze toward the panel while still tracking cursor!
-      const panelBiasYaw = sideSign * 0.22;
       const desiredYaw = modalOpenRef.current
-        ? THREE.MathUtils.clamp(panelBiasYaw + motion.pointerX * 0.24, -0.46, 0.46)
-        : cursorYawTarget;
+        ? THREE.MathUtils.clamp(sideSign * 0.18 + motion.pointerX * 0.14, -0.34, 0.34)
+        : THREE.MathUtils.clamp(motion.pointerX * 0.34, -0.34, 0.34);
       const desiredPitch = modalOpenRef.current
-        ? THREE.MathUtils.clamp(motion.pointerY * 0.18 + 0.02, -0.2, 0.22)
-        : cursorPitchTarget;
+        ? THREE.MathUtils.clamp(motion.pointerY * 0.12 + 0.02, -0.14, 0.16)
+        : THREE.MathUtils.clamp(motion.pointerY * 0.16, -0.16, 0.18);
 
-      const gazeDamp = Math.min(1, dt * 6.5);
+      const gazeDamp = Math.min(1, dt * 6.0);
       motion.gazeYaw = THREE.MathUtils.lerp(motion.gazeYaw, desiredYaw, gazeDamp);
       motion.gazePitch = THREE.MathUtils.lerp(motion.gazePitch, desiredPitch, gazeDamp);
 
-      applyGazeOffset(bones.Spine2, motion.gazeYaw * 0.18, motion.gazePitch * 0.12);
-      applyGazeOffset(bones.Neck, motion.gazeYaw * 0.32, motion.gazePitch * 0.32);
-      applyGazeOffset(bones.Head, motion.gazeYaw * 0.56, motion.gazePitch * 0.58);
+      applyGazeOffset(bones.Spine2, motion.gazeYaw * 0.16, motion.gazePitch * 0.1);
+      applyGazeOffset(bones.Neck, motion.gazeYaw * 0.28, motion.gazePitch * 0.28);
+      applyGazeOffset(bones.Head, motion.gazeYaw * 0.48, motion.gazePitch * 0.5);
 
       charShadow.scale.setScalar(0.98 + Math.sin(elapsed * 1.6) * 0.025);
 
+      // ─── 4. UPDATE BEVELED 3D PLAQUES ───
       wallPivot.updateMatrixWorld(true);
 
       if (sel.state === 'gliding') {
@@ -1177,10 +1288,6 @@ export default function InteractiveWorld3D({
         if (sel.glideProgress >= 1) {
           sel.state = 'showcasing';
           notifyPhase('selected');
-          if (sel.pendingOpen && sel.selectedSlot !== -1) {
-            sel.pendingOpen = false;
-            callbacksRef.current.onSelectCard?.(cardEntries[sel.selectedSlot].card);
-          }
         }
       } else if (sel.state === 'returning') {
         sel.glideProgress = Math.max(0, sel.glideProgress - dt * 1.9);
@@ -1207,62 +1314,52 @@ export default function InteractiveWorld3D({
         entry.anchor.getWorldPosition(anchorWorldPos);
         entry.anchor.getWorldQuaternion(anchorWorldQuat);
 
-        const bob = Math.sin(elapsed * 0.9 + entry.bobPhase) * 0.032;
-        anchorWorldPos.y += bob;
+        anchorWorldPos.y += Math.sin(elapsed * 0.9 + entry.bobPhase) * 0.032;
+        entry.hoverBlend = THREE.MathUtils.lerp(entry.hoverBlend, isHovered ? 1 : 0, dt * 8);
 
-        const targetHover = isHovered ? 1 : 0;
-        entry.hoverBlend = THREE.MathUtils.lerp(entry.hoverBlend, targetHover, dt * 8);
-
-        // Smoothly fade background wall cards subtly during split-view so Josh & detail panel lead!
-        const targetOpacity = modalOpenRef.current
-          ? (isSelected ? 0.52 : 0.28)
-          : isSelected
-            ? 1.0
-            : 1.0;
+        const targetOpacity = modalOpenRef.current ? (isSelected ? 0.52 : 0.28) : 1.0;
         entry.opacity = THREE.MathUtils.lerp(entry.opacity, targetOpacity, dt * 6);
         entry.mat.opacity = entry.opacity;
         entry.mat.depthWrite = entry.opacity > 0.9;
+        entry.bodyMat.opacity = entry.opacity;
+        entry.bodyMat.depthWrite = entry.opacity > 0.9;
 
         if (isSelected && !modalOpenRef.current) {
           entry.holder.position.lerpVectors(anchorWorldPos, showcasePos, glideEase);
           entry.holder.position.z += Math.sin(glideEase * Math.PI) * 0.42;
           lookTargetQuat.copy(anchorWorldQuat).slerp(showcaseQuat, glideEase);
           entry.holder.quaternion.copy(lookTargetQuat);
-          const s = THREE.MathUtils.lerp(curPortrait ? 0.86 : 1.0, curPortrait ? 0.94 : 1.14, glideEase);
-          entry.holder.scale.setScalar(s);
-          entry.mat.emissiveIntensity = 0.24 + glideEase * 0.18;
-          activeHaloMat.opacity = 0.82 * glideEase;
+          entry.holder.scale.setScalar(
+            THREE.MathUtils.lerp(curPortrait ? 0.86 : 1.0, curPortrait ? 0.94 : 1.14, glideEase)
+          );
+          entry.mat.emissiveIntensity = 0.22 + glideEase * 0.16;
+          activeHaloMat.opacity = 0.86 * glideEase;
         } else {
           if (entry.hoverBlend > 0.01) {
             cardNormal.set(0, 0, 1).applyQuaternion(anchorWorldQuat);
-            anchorWorldPos.addScaledVector(cardNormal, entry.hoverBlend * 0.22);
+            anchorWorldPos.addScaledVector(cardNormal, entry.hoverBlend * 0.24);
           }
           entry.holder.position.copy(anchorWorldPos);
           entry.holder.quaternion.copy(anchorWorldQuat);
           const baseScale = curPortrait ? 0.84 : 1.0;
           entry.holder.scale.setScalar(baseScale + entry.hoverBlend * 0.07);
-          entry.mat.emissiveIntensity = 0.14 + entry.hoverBlend * 0.2;
-          if (isSelected && modalOpenRef.current) {
-            activeHaloMat.opacity = 0.42;
-          }
-
-          const tooCloseBehindCam = anchorWorldPos.z > camera.position.z - 0.85;
-          entry.mesh.visible = !tooCloseBehindCam;
+          entry.mat.emissiveIntensity = 0.14 + entry.hoverBlend * 0.18;
+          if (isSelected && modalOpenRef.current) activeHaloMat.opacity = 0.42;
+          const visible = anchorWorldPos.z < camera.position.z - 0.85;
+          entry.holder.visible = visible;
         }
       }
 
-      if (sel.selectedSlot === -1) {
-        activeHaloMat.opacity = 0;
-      }
+      if (sel.selectedSlot === -1) activeHaloMat.opacity = 0;
 
-      // Gently pull camera slightly back during split view so Josh & ambient wall frame cleanly
-      const targetCamX = motion.pointerX * (curPortrait ? 0.08 : 0.22) * (1 - motion.splitBlend * 0.55);
-      const targetCamY = (curPortrait ? 1.56 : 1.52) + motion.pointerY * 0.1;
-      const targetCamZ = (curPortrait ? 5.15 : 4.25) + motion.splitBlend * (curPortrait ? 0.35 : 0.48);
+      // Subtle camera parallax framing the foreground character & concave wall
+      const targetCamX = motion.parallaxX * (curPortrait ? 0.08 : 0.22) * (1 - motion.splitBlend * 0.65);
+      const targetCamY = (curPortrait ? 1.56 : 1.5) + motion.parallaxY * 0.08;
+      const targetCamZ = (curPortrait ? 5.15 : 4.25) + motion.splitBlend * (curPortrait ? 0.28 : 0.3);
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetCamX, dt * 3.2);
       camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetCamY, dt * 3.2);
       camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetCamZ, dt * 3.6);
-      camera.lookAt(0, curPortrait ? 1.38 : 1.34, -0.5);
+      camera.lookAt(0, curPortrait ? 1.38 : 1.32, -0.5);
 
       renderer.render(scene, camera);
     };
@@ -1287,7 +1384,7 @@ export default function InteractiveWorld3D({
     <div
       ref={containerRef}
       className={`relative w-full h-full select-none ${className}`}
-      aria-label="Interactive 3D Josh character with 3-row curved hiring and funding card wall"
+      aria-label="Interactive 3D Josh character with beveled 3D hiring and funding plaque wall"
     />
   );
 }
