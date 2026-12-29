@@ -238,3 +238,6 @@ class ResumeParser:
                 break
         
         return links
+
+# Improve project section extraction
+# TODO: Extract GitHub links from projects
