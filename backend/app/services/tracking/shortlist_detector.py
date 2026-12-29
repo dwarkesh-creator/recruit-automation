@@ -400,3 +400,6 @@ def send_shortlist_notification(candidate: User, application: Application, detai
     print(f"Notification sent to {candidate.email}: {subject}")
     
     return True
+
+# Add SMS notification support
+# TODO: Integrate Twilio API
