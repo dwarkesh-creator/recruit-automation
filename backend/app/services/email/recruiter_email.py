@@ -201,3 +201,6 @@ class RecruiterEmailService:
         
         # Return first pattern (in production, should verify these)
         return patterns[0] if patterns else None
+
+# Add email template variations
+# Template A/B testing
