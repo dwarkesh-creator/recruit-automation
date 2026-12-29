@@ -235,3 +235,6 @@ def get_ats_suggestions(
         "current_ats_score": ats_score,
         "suggestions": suggestions
     }
+
+# Add profile picture upload
+# TODO: Handle image uploads
