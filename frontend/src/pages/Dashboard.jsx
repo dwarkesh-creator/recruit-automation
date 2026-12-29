@@ -208,3 +208,5 @@ export default function Dashboard() {
     </div>
   );
 }
+
+// Add job filters sidebar\n// TODO: Filter by location, salary, company
