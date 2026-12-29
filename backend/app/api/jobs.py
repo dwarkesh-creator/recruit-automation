@@ -117,3 +117,6 @@ def get_locations(
     
     locations = db.query(Job.location).filter(Job.is_active == True).distinct().all()
     return {"locations": [loc[0] for loc in locations]}
+
+# Add job filtering by salary
+# TODO: Filter by min/max salary
