@@ -274,3 +274,6 @@ class ATSOptimizer:
             suggestions.append("Your resume looks ATS-friendly!")
         
         return suggestions
+
+# Add ATS keyword density calculation
+# TARGET_DENSITY = 0.02  # 2%
