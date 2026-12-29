@@ -37,3 +37,9 @@ def decode_access_token(token: str) -> Optional[dict]:
         return payload
     except JWTError:
         return None
+
+# Enhanced security
+import secrets
+from datetime import timedelta
+
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
