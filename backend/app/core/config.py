@@ -44,3 +44,6 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# Add email configuration
+EMAIL_TIMEOUT = 30
