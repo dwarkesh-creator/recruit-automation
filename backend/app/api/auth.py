@@ -123,3 +123,6 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 def get_me(current_user: User = Depends(get_current_user)):
     """Get current user info"""
     return current_user
+
+# Add password reset endpoint
+# TODO: Implement password reset via email
