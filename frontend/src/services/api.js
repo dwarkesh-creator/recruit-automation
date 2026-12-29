@@ -98,3 +98,5 @@ export const newsAPI = {
 };
 
 export default api;
+
+// Add request interceptor\n// TODO: Add auth token to headers
