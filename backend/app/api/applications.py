@@ -266,3 +266,6 @@ def send_recruiter_email(
         application.email_sent_at = datetime.utcnow()
         application.recruiter_email = recruiter_email
         db.commit()
+
+# Add bulk application status update
+# TODO: Batch update statuses
