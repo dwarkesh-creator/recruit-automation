@@ -40,28 +40,42 @@ export function getDiceBearAvatarUrl(seed = 'RecruitOS', style = 'bottts-neutral
   return `https://api.dicebear.com/9.x/${style}/svg?seed=${safeSeed}&backgroundColor=0b101d,111827,0f172a`;
 }
 
-// Compute match score client-side for live public jobs
+import { computeMatchForProfile, extractRecruiterContactFromPost } from '../utils/matching';
+
+// Compute match score strictly via exact-token matching (re-exported for compatibility)
 export function scoreJobAgainstSkills(jobSkills = [], userSkills = []) {
-  const normUser = userSkills.map((s) => s.toLowerCase().trim()).filter(Boolean);
-  const normJob = jobSkills.map((s) => s.toLowerCase().trim()).filter(Boolean);
-
-  if (normJob.length === 0) {
-    return { score: 72, skillScore: 72, matched: [], missing: [] };
-  }
-
-  const matched = normJob.filter((js) =>
-    normUser.some((us) => us === js || js.includes(us) || us.includes(js))
+  const res = computeMatchForProfile(
+    { job: { required_skills: jobSkills } },
+    { technical_skills: userSkills }
   );
-  const missing = normJob.filter((js) => !matched.includes(js));
-  const ratio = matched.length / normJob.length;
-  const score = Math.min(97, Math.max(52, Math.round(58 + ratio * 39)));
-
   return {
-    score,
-    skillScore: Math.min(98, Math.max(40, Math.round(ratio * 100))),
-    matched,
-    missing,
+    score: res.match_score,
+    skillScore: res.skill_match_score,
+    matched: res.match_details.matched_skills,
+    missing: jobSkills.filter((s) => !res.match_details.matched_skills.includes(String(s).toLowerCase())),
   };
+}
+
+export function isValidJobUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function normalizePayText(min, max, salaryText) {
+  if (min && max) {
+    return `₹${(min / 100000).toFixed(1)}L – ₹${(max / 100000).toFixed(1)}L`;
+  }
+  const clean = String(salaryText || '').trim();
+  if (!clean) return null;
+  if (/^(competitive|competitive remote|open market|negotiable|n\/a|tbd)$/i.test(clean)) {
+    return null;
+  }
+  return clean;
 }
 
 const ACCENT_PALETTE = [
@@ -88,115 +102,125 @@ function makeBadge(company = 'CO') {
 }
 
 // Fetch live public jobs from Remotive (free, no key)
-export async function fetchRemotiveJobs(limit = 8, userSkills = []) {
+export async function fetchRemotiveJobs(limit = 16, userSkills = []) {
   const res = await fetch(`https://remotive.com/api/remote-jobs?category=software-dev&limit=${limit}`);
   if (!res.ok) throw new Error(`Remotive API returned ${res.status}`);
   const data = await res.json();
-  const jobs = Array.isArray(data.jobs) ? data.jobs.slice(0, limit) : [];
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
 
-  return jobs.map((j, idx) => {
-    const rawTags = Array.isArray(j.tags) && j.tags.length > 0 ? j.tags.slice(0, 6) : ['JavaScript', 'Git', 'APIs'];
-    const { score, skillScore, matched } = scoreJobAgainstSkills(rawTags, userSkills);
-    return {
-      id: `remotive-${j.id}`,
-      job_id: `remotive-${j.id}`,
-      match_score: score,
-      skill_match_score: skillScore,
-      academic_match_score: 85,
-      preference_match_score: j.candidate_required_location?.toLowerCase().includes('worldwide') ? 95 : 80,
-      source: 'remotive',
-      match_details: {
-        matched_skills: matched,
-        reasons: [
-          `Live opening fetched directly from Remotive Public API ($0)`,
-          matched.length > 0
-            ? `${matched.length} matching skill(s): ${matched.slice(0, 4).join(', ')}`
-            : `Remote role open to ${j.candidate_required_location || 'global'} candidates`,
-          j.salary ? `Published compensation: ${j.salary}` : 'Flexible remote work arrangement',
-        ],
-      },
-      job: {
+  return jobs
+    .filter((j) => isValidJobUrl(j.url))
+    .slice(0, limit)
+    .map((j, idx) => {
+      const rawTags = Array.isArray(j.tags)
+        ? j.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
+        : [];
+      const fullText = stripHtml(j.description).slice(0, 12000);
+      const pay = normalizePayText(null, null, j.salary);
+      const baseItem = {
         id: `remotive-${j.id}`,
-        company_name: j.company_name || 'Global Tech Co',
-        title: j.title || 'Software Developer',
-        description: stripHtml(j.description).slice(0, 360) + '...',
-        location: j.candidate_required_location || 'Worldwide',
-        work_type: 'Remote',
-        job_type: (j.job_type || 'full_time').replace(/_/g, ' '),
-        package_min: null,
-        package_max: null,
-        salary_text: j.salary || 'Competitive Remote',
-        required_skills: rawTags,
-        preferred_skills: [],
-        application_url: j.url,
-        experience_required: 'Check listing',
-        accent: ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
-        badge: makeBadge(j.company_name),
-        logo: j.company_logo || null,
-      },
-    };
-  });
+        job_id: `remotive-${j.id}`,
+        source: 'remotive',
+        job: {
+          id: `remotive-${j.id}`,
+          company_name: j.company_name || 'Unknown Company',
+          title: j.title || 'Software Developer',
+          description: fullText.slice(0, 360) + (fullText.length > 360 ? '...' : ''),
+          full_description: fullText,
+          location: j.candidate_required_location || 'Remote',
+          work_type: 'Remote',
+          job_type: (j.job_type || 'full_time').replace(/_/g, ' '),
+          package_min: null,
+          package_max: null,
+          salary_text: pay,
+          required_skills: rawTags,
+          preferred_skills: [],
+          application_url: j.url.trim(),
+          recruiter_contact: extractRecruiterContactFromPost(fullText, null),
+          experience_required: null,
+          accent: ACCENT_PALETTE[idx % ACCENT_PALETTE.length],
+          badge: makeBadge(j.company_name || 'CO'),
+          logo: j.company_logo || null,
+        },
+      };
+      return computeMatchForProfile(baseItem, { technical_skills: userSkills });
+    });
 }
 
 // Fetch live public jobs from Arbeitnow (free, no key)
-export async function fetchArbeitnowJobs(limit = 8, userSkills = []) {
+export async function fetchArbeitnowJobs(limit = 16, userSkills = []) {
   const res = await fetch('https://www.arbeitnow.com/api/job-board-api');
   if (!res.ok) throw new Error(`Arbeitnow API returned ${res.status}`);
   const data = await res.json();
   const list = Array.isArray(data.data) ? data.data : [];
   const techList = list
+    .filter((j) => isValidJobUrl(j.url))
     .filter((j) => /engineer|developer|software|frontend|backend|data|python|react|full/i.test(j.title || ''))
     .slice(0, limit);
 
-  return (techList.length > 0 ? techList : list.slice(0, limit)).map((j, idx) => {
-    const rawTags = Array.isArray(j.tags) && j.tags.length > 0 ? j.tags.slice(0, 6) : ['Engineering', 'Web', 'Git'];
-    const { score, skillScore, matched } = scoreJobAgainstSkills(rawTags, userSkills);
-    return {
+  return (techList.length > 0 ? techList : list.filter((j) => isValidJobUrl(j.url)).slice(0, limit)).map((j, idx) => {
+    const rawTags = Array.isArray(j.tags)
+      ? j.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const fullText = stripHtml(j.description).slice(0, 12000);
+    const baseItem = {
       id: `arbeitnow-${j.slug || idx}`,
       job_id: `arbeitnow-${j.slug || idx}`,
-      match_score: score,
-      skill_match_score: skillScore,
-      academic_match_score: 82,
-      preference_match_score: j.remote ? 92 : 76,
       source: 'arbeitnow',
-      match_details: {
-        matched_skills: matched,
-        reasons: [
-          `Live listing synced from Arbeitnow Open Job Board ($0)`,
-          j.remote ? 'Remote-friendly opportunity detected' : `Based in ${j.location || 'Europe / Global'}`,
-          matched.length > 0 ? `Matches your skills: ${matched.slice(0, 4).join(', ')}` : 'Expand your stack with a global engineering team',
-        ],
-      },
       job: {
         id: `arbeitnow-${j.slug || idx}`,
-        company_name: j.company_name || 'Tech Company',
+        company_name: j.company_name || 'Unknown Company',
         title: j.title || 'Software Engineer',
-        description: stripHtml(j.description).slice(0, 360) + '...',
-        location: j.location || (j.remote ? 'Remote' : 'Global'),
+        description: fullText.slice(0, 360) + (fullText.length > 360 ? '...' : ''),
+        full_description: fullText,
+        location: j.location || (j.remote ? 'Remote' : 'Check listing'),
         work_type: j.remote ? 'Remote' : 'On-site',
         job_type: (Array.isArray(j.job_types) && j.job_types[0]) || 'Full-time',
         package_min: null,
         package_max: null,
-        salary_text: 'Open Market',
+        salary_text: null,
         required_skills: rawTags,
         preferred_skills: [],
-        application_url: j.url,
-        experience_required: 'Check listing',
+        application_url: j.url.trim(),
+        recruiter_contact: extractRecruiterContactFromPost(fullText, null),
+        experience_required: null,
         accent: ACCENT_PALETTE[(idx + 2) % ACCENT_PALETTE.length],
-        badge: makeBadge(j.company_name),
+        badge: makeBadge(j.company_name || 'CO'),
       },
     };
+    return computeMatchForProfile(baseItem, { technical_skills: userSkills });
   });
 }
 
 export async function fetchCombinedLiveJobs(userSkills = []) {
-  const settings = loadApiSettings();
-  const tasks = [];
-  if (settings.enableRemotive) tasks.push(fetchRemotiveJobs(8, userSkills).catch(() => []));
-  if (settings.enableArbeitnow) tasks.push(fetchArbeitnowJobs(6, userSkills).catch(() => []));
-  if (tasks.length === 0) return [];
-  const results = await Promise.all(tasks);
-  return results.flat().sort((a, b) => b.match_score - a.match_score);
+  // Fetch ONLY real open roles whose location is in India (via our verified ATS aggregator)
+  const urls = [
+    '/api/v1/jobs/india?limit=80',
+    'http://127.0.0.1:8000/api/v1/jobs/india?limit=80',
+  ];
+
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) {
+        lastErr = new Error(`India jobs API returned ${res.status}`);
+        continue;
+      }
+      const data = await res.json();
+      const items = Array.isArray(data.items) ? data.items : [];
+      return items
+        .filter((item) => isValidJobUrl(item?.job?.application_url))
+        .map((item) => computeMatchForProfile(item, { technical_skills: userSkills }))
+        .sort((a, b) => (b.match_score ?? -1) - (a.match_score ?? -1));
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Could not reach live India job boards');
 }
 
 // Fetch GitHub user profile + infer top programming languages into skills (free, no key)
@@ -371,27 +395,194 @@ const NEWS_COMPANIES = [
   ['Amazon', /\b(amazon|aws)\b/i],
   ['Microsoft', /\b(microsoft|azure)\b/i],
   ['Nvidia', /\bnvidia\b/i],
+  ['Qualcomm', /\bqualcomm\b/i],
+  ['Intel', /\bintel\b/i],
+  ['Apple', /\bapple\b/i],
   ['Meta', /\b(meta|facebook|whatsapp)\b/i],
   ['Flipkart', /\bflipkart\b/i],
   ['Swiggy', /\bswiggy\b/i],
-  ['Zomato', /\bzomato|blinkit\b/i],
+  ['Zomato', /\b(zomato|blinkit)\b/i],
   ['Razorpay', /\brazorpay\b/i],
   ['Zepto', /\bzepto\b/i],
-  ['TCS', /\btcs\b/i],
+  ['PhonePe', /\bphonepe\b/i],
+  ['Paytm', /\bpaytm\b/i],
+  ['Meesho', /\bmeesho\b/i],
+  ['CRED', /\bcred\b/i],
+  ['Atlassian', /\batlassian\b/i],
+  ['Uber', /\buber\b/i],
+  ['TCS', /\b(tcs|tata consultancy)\b/i],
   ['Infosys', /\binfosys\b/i],
+  ['Wipro', /\bwipro\b/i],
+  ['HCLTech', /\b(hcltech|hcl)\b/i],
+  ['Cognizant', /\bcognizant\b/i],
+  ['Accenture', /\baccenture\b/i],
+  ['Oracle', /\boracle\b/i],
+  ['IBM', /\bibm\b/i],
+  ['OpenAI', /\bopenai\b/i],
+  ['Anthropic', /\banthropic\b/i],
 ];
+
+const NON_OPPORTUNITY_RE = /\b(rice\s*cake|mochi|recipe|restaurant|cricket|movie|bollywood|horoscope|weather|pink\s*slip|shutdown|scare|fear|lawsuit|outage|bug|hack|malpractice|cancels|cancelled)\b/i;
 
 function inferCompany(title = '') {
   for (const [label, regex] of NEWS_COMPANIES) {
     if (regex.test(title)) return label;
   }
-  return 'Global Tech';
+  const match = title.match(/^([A-Z][a-zA-Z0-9&.\-]{2,})(?:\s+([A-Z][a-zA-Z0-9&.\-]{2,}))?\s+(?:raises|raised|bags|secures|hires|is\s+hiring|to\s+hire|announces\s+series)\b/);
+  if (match && !/^(how|why|what|show|ask|tell|launch|new|india|global|tech|startup|ai|the)$/i.test(match[1])) {
+    return match[2] && !/^(raises|hires|tech|startup|series)$/i.test(match[2]) ? `${match[1]} ${match[2]}` : match[1];
+  }
+  return null;
 }
 
 function inferNewsCategory(title = '') {
-  if (/\b(layoff|layoffs|laid off|job cut|restructur|buyout|firing)\b/i.test(title)) return 'layoffs';
-  if (/\b(fund|funding|raises|raised|series|valuation|ipo|billion|million|acquir)\b/i.test(title)) return 'funding';
-  return 'hiring';
+  if (/\b(layoff|layoffs|laid off|job cut|job cuts|restructur|buyout|firing|workforce reduction)\b/i.test(title)) return 'layoffs';
+  if (/\b(raises|raised|secures|bags|funding round|series\s+[a-f]|seed round|pre-seed|valuation|ipo\s+filing|invests\s+\$|crore\s+round)\b/i.test(title)) return 'funding';
+  if (/\b(hiring|hires|is hiring|to hire|freshers|campus placement|job openings?|internships?|recruiting|sde\s*1|software engineer roles?)\b/i.test(title)) return 'hiring';
+  return null;
+}
+
+// Fetch news from free RSS-to-JSON feed aggregators (no API key needed, CORS-enabled)
+async function fetchFromRSSFeeds(category, limit) {
+  const feeds = {
+    tech: [
+      'https://hnrss.org/newest?q=startup+india+OR+tech+hiring+OR+series+funding&count=50',
+      'https://hnrss.org/newest?q=google+OR+amazon+OR+flipkart+OR+microsoft&count=50',
+    ],
+    funding: [
+      'https://hnrss.org/newest?q=raises+OR+funding+OR+series+A+OR+series+B&count=50',
+    ],
+    hiring: [
+      'https://hnrss.org/jobs?count=50',
+    ],
+  };
+
+  const urls = category === 'funding' ? feeds.funding : category === 'hiring' ? feeds.hiring : feeds.tech;
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data.status === 'ok' && Array.isArray(data.items)) {
+        return data.items
+          .filter((item) => item.title && item.link)
+          .slice(0, limit)
+          .map((item) => ({
+            id: `rss-${item.guid || item.link}`,
+            title: item.title,
+            short_label: inferNewsCategory(item.title) === 'funding' ? 'Funding Round' : 'Tech News',
+            url: item.link,
+            source: 'RSS Feed',
+            company: inferCompany(item.title) || 'Tech Industry',
+            category: inferNewsCategory(item.title) || 'general',
+            published_at: item.pubDate || new Date().toISOString(),
+          }));
+      }
+    } catch (err) {
+      console.log('RSS feed failed:', err);
+      continue;
+    }
+  }
+  return null;
+}
+
+// Fetch from Dev.to public API (completely free, no key, CORS-enabled)
+async function fetchFromDevTo(limit) {
+  try {
+    const res = await fetch('https://dev.to/api/articles?tag=jobs&tag=career&top=7', {
+      headers: { 'Accept': 'application/json' }
+    });
+    if (!res.ok) return null;
+    const articles = await res.json();
+    
+    return articles
+      .filter(a => a.title && a.url)
+      .slice(0, limit)
+      .map(a => ({
+        id: `devto-${a.id}`,
+        title: a.title,
+        short_label: 'Developer Jobs',
+        url: a.url,
+        source: 'Dev.to Community',
+        company: inferCompany(a.title) || 'Tech Community',
+        category: 'hiring',
+        published_at: a.published_at || new Date().toISOString(),
+      }));
+  } catch (err) {
+    console.log('Dev.to API failed:', err);
+    return null;
+  }
+}
+
+// Fetch from Reddit JSON API (public, no auth needed for public posts)
+async function fetchFromReddit(category, limit) {
+  const subreddits = category === 'hiring' 
+    ? ['forhire', 'cscareerquestions']
+    : ['startups', 'technology', 'india'];
+  
+  for (const sub of subreddits) {
+    try {
+      const res = await fetch(`https://www.reddit.com/r/${sub}/new.json?limit=50`, {
+        headers: { 'User-Agent': 'RecruitOS/1.0' }
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const posts = data?.data?.children || [];
+      
+      const filtered = posts
+        .filter(p => {
+          const title = p.data?.title || '';
+          if (category === 'hiring') return /\b(hiring|job|position|role|looking for|frontend|backend|engineer)\b/i.test(title);
+          if (category === 'funding') return /\b(raises|funding|series|investment)\b/i.test(title);
+          return /\b(startup|tech|google|amazon|microsoft|india)\b/i.test(title);
+        })
+        .slice(0, limit)
+        .map(p => ({
+          id: `reddit-${p.data.id}`,
+          title: p.data.title,
+          short_label: category === 'hiring' ? 'Job Opening' : 'Tech Discussion',
+          url: `https://reddit.com${p.data.permalink}`,
+          source: `r/${sub}`,
+          company: inferCompany(p.data.title) || 'Community Post',
+          category: category || 'general',
+          published_at: new Date(p.data.created_utc * 1000).toISOString(),
+        }));
+      
+      if (filtered.length > 0) return filtered;
+    } catch (err) {
+      console.log(`Reddit ${sub} failed:`, err);
+      continue;
+    }
+  }
+  return null;
+}
+
+// Fetch from GitHub Jobs API alternative (using GitHub search)
+async function fetchFromGitHubJobs(limit) {
+  try {
+    const query = 'hiring software engineer india in:readme';
+    const res = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=updated&per_page=${limit}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    
+    return (data.items || [])
+      .filter(repo => repo.full_name && repo.html_url)
+      .slice(0, limit)
+      .map(repo => ({
+        id: `gh-${repo.id}`,
+        title: `${repo.owner?.login || 'Company'} is hiring - Check ${repo.name}`,
+        short_label: 'GitHub Job Post',
+        url: repo.html_url,
+        source: 'GitHub Search',
+        company: repo.owner?.login || 'Tech Company',
+        category: 'hiring',
+        published_at: repo.updated_at || new Date().toISOString(),
+      }));
+  } catch (err) {
+    console.log('GitHub jobs failed:', err);
+    return null;
+  }
 }
 
 export async function fetchTechIndiaNews({ category = 'all', company = 'all', limit = 32, refresh = false } = {}) {
@@ -402,7 +593,7 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
     ...(refresh ? { refresh: 'true' } : {}),
   }).toString();
 
-  // Try real FastAPI server first (via Vite same-origin proxy, then direct port 8000)
+  // Try backend first (if running)
   const serverUrls = [
     `/api/v1/news/tech-india?${qs}`,
     `http://127.0.0.1:8000/api/v1/news/tech-india?${qs}`,
@@ -411,7 +602,7 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
   for (const url of serverUrls) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
+      const timer = setTimeout(() => controller.abort(), 2000);
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
@@ -427,46 +618,91 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
         }
       }
     } catch {
-      // Try next endpoint / live CORS fallback
+      // Backend not available, continue to free APIs
     }
   }
 
-  // Fallback: Live Hacker News Algolia API (real-time, CORS-enabled, $0, no key)
+  // Try multiple free news sources in parallel
+  console.log('Backend not available, fetching from free APIs...');
+  
+  const fetchPromises = [
+    fetchFromDevTo(limit).catch(() => null),
+    fetchFromReddit(category, limit).catch(() => null),
+    category === 'hiring' ? fetchFromGitHubJobs(limit).catch(() => null) : null,
+    fetchFromRSSFeeds(category, limit).catch(() => null),
+  ].filter(Boolean);
+
+  const results = await Promise.all(fetchPromises);
+  const validResults = results.filter(r => r && r.length > 0);
+
+  // If we got results from free APIs, combine and return
+  if (validResults.length > 0) {
+    const combined = validResults.flat();
+    const seen = new Set();
+    const unique = combined.filter(item => {
+      const key = item.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    return {
+      provider: 'Multiple Free APIs',
+      isLiveServer: false,
+      fetchedAt: new Date().toISOString(),
+      items: unique.slice(0, limit),
+    };
+  }
+
+  // Final fallback: Hacker News Algolia (most reliable)
   try {
-    const words =
+    const query =
       category === 'layoffs'
-        ? 'layoffs,laid,job,cuts,Amazon,Google,Microsoft'
+        ? 'layoffs job cuts'
         : category === 'funding'
-        ? 'funding,raises,startup,India,valuation,IPO'
-        : 'Google,Amazon,Microsoft,Nvidia,India,layoffs,funding,hiring';
+        ? 'raises Series A B seed funding'
+        : category === 'hiring'
+        ? 'hiring engineers jobs'
+        : 'startup india tech hiring funding';
 
     const hnUrl =
-      `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(words.replace(/,/g, ' '))}` +
-      `&optionalWords=${encodeURIComponent(words)}&restrictSearchableAttributes=title&tags=story&hitsPerPage=20`;
+      `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}` +
+      `&restrictSearchableAttributes=title&tags=story&hitsPerPage=50`;
 
     const res = await fetch(hnUrl);
     if (!res.ok) throw new Error('HN API failed');
     const data = await res.json();
     const hits = Array.isArray(data.hits) ? data.hits : [];
+    const seen = new Set();
 
     let items = hits
       .filter((h) => h.title && (h.url || h.objectID))
       .map((h) => {
-        const title = h.title;
+        const title = h.title.trim();
+        if (NON_OPPORTUNITY_RE.test(title)) return null;
+        const cat = inferNewsCategory(title);
+        const co = inferCompany(title);
+        if (!cat || !co) return null;
+        const key = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (seen.has(key)) return null;
+        seen.add(key);
         return {
           id: h.objectID,
           title,
+          short_label: cat === 'funding' ? 'Funding Round' : cat === 'hiring' ? 'Hiring Engineers' : 'Workforce Update',
           url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
           source: 'Hacker News Live',
-          company: inferCompany(title),
-          category: inferNewsCategory(title),
+          company: co,
+          category: cat,
           published_at: h.created_at || new Date().toISOString(),
         };
-      });
+      })
+      .filter(Boolean);
 
-    if (category !== 'all') {
-      const catFiltered = items.filter((i) => i.category === category);
-      if (catFiltered.length > 0) items = catFiltered;
+    if (category === 'opportunities') {
+      items = items.filter((i) => i.category === 'funding');
+    } else if (category !== 'all') {
+      items = items.filter((i) => i.category === category);
     }
     if (company && company !== 'all') {
       const q = company.toLowerCase();
@@ -474,10 +710,10 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
     }
 
     return {
-      provider: 'Live Public Feed (HN Fallback)',
+      provider: 'Live Public Feed (Verified)',
       isLiveServer: false,
       fetchedAt: new Date().toISOString(),
-      items: items.slice(0, 18),
+      items: items.slice(0, limit),
     };
   } catch {
     return {
