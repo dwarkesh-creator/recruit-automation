@@ -1,17 +1,31 @@
 """
-Lightweight FastAPI Live News Server Launcher.
-Runs the real `/api/v1/news/tech-india` endpoint directly using the installed
-FastAPI + Uvicorn + httpx packages without requiring PostgreSQL or Redis setup.
+Lightweight FastAPI Server Launcher for RecruitOS.
+Mounts modular routers for:
+- Live Tech News (/api/v1/news)
+- Phase 1 Auth, Profile & Data Deletion (/api/v1/auth, /api/v1/candidates, /api/v1/account)
+- Phase 1 Encrypted Resume Storage & Parsing (/api/v1/candidates/resume*)
+- Phase 2 Saved Jobs & Swipe Persistence (/api/v1/saved-jobs, /api/v1/swipes)
 """
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.env_loader import load_backend_env, get_required_env
 from app.api.news import router as news_router
+from app.api.india_jobs import india_jobs_router
+from app.api.users import auth_router, profile_router, account_router
+from app.api.resumes import resumes_router
+from app.api.saved_jobs import saved_jobs_router
+
+load_backend_env()
+# Fail fast if required encryption / auth secrets are missing from backend/.env
+get_required_env("RESUME_ENCRYPTION_KEY")
+get_required_env("AUTH_SECRET_KEY")
 
 app = FastAPI(
-    title="RecruitOS Live Tech News Server",
-    version="1.0.0",
-    description="Real-time RSS aggregator for Big Tech & Indian engineering hiring, layoffs, and funding news.",
+    title="RecruitOS API (Phase 1 & 2 + Live News)",
+    version="1.2.0",
+    description="Modular SQLite + Fernet encrypted local API for RecruitOS Phase 1 & 2.",
 )
 
 app.add_middleware(
@@ -28,11 +42,17 @@ app.add_middleware(
 )
 
 app.include_router(news_router, prefix="/api/v1/news", tags=["Tech News"])
+app.include_router(india_jobs_router, prefix="/api/v1/jobs", tags=["India Jobs"])
+app.include_router(auth_router, prefix="/api/v1/auth", tags=["Auth"])
+app.include_router(profile_router, prefix="/api/v1/candidates", tags=["Profile"])
+app.include_router(resumes_router, prefix="/api/v1/candidates", tags=["Resumes"])
+app.include_router(account_router, prefix="/api/v1/account", tags=["Account Data"])
+app.include_router(saved_jobs_router, prefix="/api/v1", tags=["Saved Jobs & Swipes"])
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "live-news"}
+    return {"status": "healthy", "service": "recruitos-phase12"}
 
 
 if __name__ == "__main__":

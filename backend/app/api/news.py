@@ -1,7 +1,9 @@
 """
 Real-Time Tech, Layoffs, Funding & Campus Hiring News API (Zero-Cost Live RSS Aggregator).
-Fetches live Google News India RSS feeds for Big Tech + Indian B.Tech dream companies,
-with compact card labels (exact reported opening/funding numbers when present).
+Strict verification:
+- Hiring items only for verified job openings / campus drives (controversies & cancellations dropped).
+- Funding items only with a real identifiable company name (no generic placeholders).
+- Unrelated / off-topic articles dropped and duplicates removed.
 """
 
 import asyncio
@@ -18,7 +20,7 @@ from fastapi import APIRouter, Query
 
 router = APIRouter()
 
-CACHE_TTL_SECONDS = 180  # 3-minute in-memory server cache
+CACHE_TTL_SECONDS = 180
 _NEWS_CACHE: Dict[str, object] = {
     "timestamp": 0.0,
     "items": [],
@@ -31,14 +33,6 @@ RSS_FEEDS = [
             "https://news.google.com/rss/search?"
             "q=(Google+OR+Amazon+OR+Microsoft+OR+Nvidia+OR+Qualcomm+OR+Atlassian+OR+Flipkart+OR+Swiggy+OR+Zomato+OR+TCS+OR+Infosys+OR+Wipro+OR+Accenture)"
             "+(hiring+OR+hires+OR+freshers+OR+campus+placement+OR+openings+OR+jobs+OR+graduates)+India"
-            "&hl=en-IN&gl=IN&ceid=IN:en"
-        ),
-    },
-    {
-        "category": "hiring",
-        "url": (
-            "https://news.google.com/rss/search?"
-            "q=(India+IT+OR+GCC+OR+Bengaluru+tech+OR+Hyderabad+tech)+(hiring+OR+recruiting+OR+jobs+OR+freshers+OR+roles)"
             "&hl=en-IN&gl=IN&ceid=IN:en"
         ),
     },
@@ -101,43 +95,30 @@ LAYOFF_PATTERN = re.compile(
     r"\b(layoff|layoffs|laid off|job cut|job cuts|restructur|downsiz|buyout|exit offer|firing|cut jobs|workforce reduction|fired|cuts|pink slip|pink slips|shut down|shutdown|closes down|closure|visa curb|visa curbs|offshoring review|crackdown|fear ai is taking)\b",
     re.I,
 )
-FUNDING_PATTERN = re.compile(
-    r"\b(fund|funding|raises|raised|series [a-f]|seed round|pre-seed|valuation|ipo|invests|investment|unicorn|million|billion|acquires|acquisition|bags|crore)\b",
-    re.I,
-)
-HIRING_PATTERN = re.compile(
-    r"\b(hiring|hires|hire|fresher|freshers|campus|placement|recruit|recruiting|job opening|openings|jobs|talent|intern|internship|graduates|sde|engineers|roles)\b",
-    re.I,
-)
-
-# Extract real reported dollar/rupee funding amounts from headline text
 AMOUNT_PATTERN = re.compile(
     r"(\$\s?\d+(?:\.\d+)?\s?(?:million|mn|m|billion|bn|b)|rs\.?\s?[\d,]+\s?(?:crore|cr|lakh)|₹\s?[\d,]+\s?(?:crore|cr|lakh)|\d+(?:\.\d+)?\s?(?:crore|cr))",
     re.I,
 )
 SERIES_PATTERN = re.compile(r"\b(pre-seed|seed|series\s+[a-f]|ipo|funding)\b", re.I)
-
-# Extract real reported headcount / openings numbers from headline text
 HEADCOUNT_PATTERN = re.compile(
     r"\b(\d{1,3}(?:,\d{2,3})+|\d{2,5}\+?)\s+(?:new\s+)?(?:engineers?|freshers?|graduates?|employees?|jobs?|roles?|openings?|hires?|people|staff|talent|interns?|positions?|techies|developers?|chip\s+jobs?)\b",
     re.I,
 )
-
 NEGATIVE_OPPORTUNITY_PATTERN = re.compile(
     r"\b(pink slip|shut down|shutdown|crackdown|offshoring|scare|fear|worst|built what once|"
     r"revokes|revoked|retracts|retracted|withdraws|withdrawn|reversal|rescinds|rescinded|"
-    r"uncertainty|game campus|cheating|question .+ over|kajol|bollywood|best of aim|small-town india)\b",
+    r"cancels|canceled|cancelled|malpractice|cheating|outsmarting|not a job guarantee|isn't a job guarantee|"
+    r"row reveals|iit row|controversy|dispute|uncertainty|game campus|question .+ over|"
+    r"kajol|bollywood|best of aim|small-town india|"
+    r"rice cake|mochi|recipe|restaurant|cricket|ipl\s+match|movie|box office|horoscope|weather)\b",
     re.I,
 )
-
 STOPWORDS = {
     "the", "a", "an", "to", "in", "of", "for", "and", "or", "on", "at", "by", "as",
     "is", "are", "with", "from", "its", "it", "this", "that", "who", "over", "after",
     "says", "report", "india", "indian", "tech", "startup", "startups",
 }
 BLOCKED_SOURCES = {"instagram", "facebook", "tiktok", "pinterest", "x", "twitter"}
-
-
 GENERIC_LEAD_WORDS = {
     "india", "indian", "tech", "startup", "startups", "defence", "defense",
     "global", "how", "why", "what", "vegan", "fintech", "deeptech", "ai",
@@ -148,51 +129,54 @@ GENERIC_LEAD_WORDS = {
     "report", "reports", "exclusive", "breaking", "update", "analysis",
 }
 
-def _detect_company(title: str, category: str) -> str:
+
+def _detect_company(title: str) -> Optional[str]:
     lower = title.lower()
     for label, keywords in TRACKED_COMPANIES:
         for kw in keywords:
             if re.search(rf"\b{re.escape(kw)}\b", lower):
                 return label
-    # Match "startup/maker/company <Brand> raises/bags/secures/eyes/..."
     mid = re.search(
-        r"\b(?:startup|maker|firm|platform|brand|company)\s+([A-Z][a-zA-Z0-9&.\-]+)\s+(?:raises|bags|secures|closes|eyes|plans|nabs|lands|hires)\b",
+        r"\b(?:startup|maker|firm|platform|company|fintech|saas|ai\s+startup)\s+([A-Z][a-zA-Z0-9&.\-]{2,})\s+(?:raises|bags|secures|closes|eyes|plans|nabs|lands|hires|to\s+hire|recruits)\b",
         title,
     )
     if mid and mid.group(1).lower() not in GENERIC_LEAD_WORDS:
         return mid.group(1)
-    # Match leading brand name "<Brand> raises/bags/secures/..."
     lead = re.match(
-        r"^(?:[A-Z][a-zA-Z0-9&.\-]+)(?:\s+[A-Z][a-zA-Z0-9&.\-]+)?\s+(?:raises|bags|secures|closes|announces|hires|nabs|lands|eyes)\b",
+        r"^([A-Z][a-zA-Z0-9&.\-]{2,})(?:\s+([A-Z][a-zA-Z0-9&.\-]{2,}))?\s+(?:raises|bags|secures|closes|announces|hires|is\s+hiring|to\s+hire|nabs|lands|eyes|plans\s+to\s+hire)\b",
         title,
     )
     if lead:
-        tokens = lead.group(0).split()[:-1]
-        if tokens and tokens[0].lower() not in GENERIC_LEAD_WORDS:
-            return tokens[0]
-    if category == "hiring":
-        if "gcc" in lower:
-            return "India GCCs"
-        return "Tech Hiring"
-    if "bengaluru" in lower or "bangalore" in lower:
-        return "Bengaluru Tech"
-    return "India Startups"
+        first, second = lead.group(1), lead.group(2)
+        if first.lower() not in GENERIC_LEAD_WORDS:
+            if second and second.lower() not in GENERIC_LEAD_WORDS and second.lower() not in {"india", "tech", "raises", "hires"}:
+                return f"{first} {second}"
+            return first
+    return None
 
 
-def _classify_category(title: str, default_cat: str) -> str:
-    has_layoff = bool(LAYOFF_PATTERN.search(title))
-    has_hiring = bool(HIRING_PATTERN.search(title))
-    has_funding = bool(FUNDING_PATTERN.search(title))
-
-    if has_layoff:
+def _classify_category(title: str) -> Optional[str]:
+    if LAYOFF_PATTERN.search(title):
         return "layoffs"
-    if has_hiring and re.search(r"\b(hiring|hires|hire|ramp up|freshers|campus|placement|openings|intern|internship|recruit|sde)\b", title, re.I):
+    has_strong_funding = bool(
+        re.search(
+            r"\b(raises|raised|secures|bags|funding round|series\s+[a-f]|seed round|pre-seed|valuation|files\s+(?:for\s+)?ipo|ipo\s+filing|venture\s+fund|led\s+by|invests\s+\$|invests\s+rs|invests\s+₹|raised\s+\$|raised\s+rs|raised\s+₹|crore\s+round|million\s+round|billion\s+round)\b",
+            title,
+            re.I,
+        )
+    )
+    has_strong_hiring = bool(
+        re.search(
+            r"\b(hiring|hires|to hire|ramp up hiring|freshers|campus placement|campus drive|job openings?|vacancies|internships?|recruiting|recruitment drive|sde\s*1|software engineers?\s+roles?|off-campus|walk-in)\b",
+            title,
+            re.I,
+        )
+    )
+    if has_strong_hiring:
         return "hiring"
-    if has_funding:
+    if has_strong_funding:
         return "funding"
-    if has_hiring:
-        return "hiring"
-    return default_cat
+    return None
 
 
 def _compact_amount(raw: str) -> str:
@@ -209,7 +193,6 @@ def _compact_amount(raw: str) -> str:
 
 
 def _build_short_label(title: str, category: str) -> str:
-    """Create a super-short 2–4 word factual label for compact card boxes."""
     if category == "funding":
         amt = AMOUNT_PATTERN.search(title)
         rnd = SERIES_PATTERN.search(title)
@@ -221,18 +204,13 @@ def _build_short_label(title: str, category: str) -> str:
             return f"{amt_str} Raised"
         if "ipo" in title.lower():
             return "IPO Watch"
-        if "acquir" in title.lower():
-            return "Acquisition"
         return "Funding Round"
-
     if category == "hiring":
         hc = HEADCOUNT_PATTERN.search(title)
         if hc:
             num = hc.group(1)
             noun = hc.group(0).split()[-1].title()
-            if noun.lower() in {"job", "jobs"}:
-                noun = "Openings"
-            return f"{num} {noun}"
+            return f"{num} {'Openings' if noun.lower() in {'job', 'jobs'} else noun}"
         lower = title.lower()
         if "fresher" in lower or "graduate" in lower or "campus" in lower:
             return "Fresher Hiring"
@@ -240,10 +218,7 @@ def _build_short_label(title: str, category: str) -> str:
             return "Internships Open"
         if "chip" in lower or "semiconductor" in lower:
             return "Chip Eng Roles"
-        if "ai" in lower or "ml" in lower:
-            return "AI Eng Hiring"
         return "Hiring Engineers"
-
     return "Workforce Update"
 
 
@@ -307,7 +282,7 @@ async def _fetch_feed(client: httpx.AsyncClient, feed: dict) -> List[dict]:
 
         root = ET.fromstring(resp.text)
         items: List[dict] = []
-        for elem in root.findall(".//item")[:22]:
+        for elem in root.findall(".//item")[:24]:
             raw_title = (elem.findtext("title") or "").strip()
             link = (elem.findtext("link") or "").strip()
             pub_raw = elem.findtext("pubDate")
@@ -318,9 +293,16 @@ async def _fetch_feed(client: httpx.AsyncClient, feed: dict) -> List[dict]:
                 continue
 
             clean_title = _clean_title(raw_title, source_name)
+            if NEGATIVE_OPPORTUNITY_PATTERN.search(clean_title) and feed["category"] != "layoffs":
+                continue
+            category = _classify_category(clean_title)
+            if not category:
+                continue
+            company = _detect_company(clean_title)
+            if not company:
+                continue
+
             published_at, ts = _parse_pub_date(pub_raw)
-            category = _classify_category(clean_title, feed["category"])
-            company = _detect_company(clean_title, category)
             short_label = _build_short_label(clean_title, category)
             item_id = hashlib.md5(clean_title.lower().encode("utf-8")).hexdigest()[:12]
 
@@ -365,7 +347,6 @@ async def get_live_news_items(force_refresh: bool = False) -> List[dict]:
         seen_tokens.append(tokens)
         deduped.append(item)
 
-    # Balance hiring, funding, layoffs cleanly
     buckets: Dict[str, List[dict]] = {"hiring": [], "funding": [], "layoffs": []}
     for item in deduped:
         buckets.setdefault(item["category"], []).append(item)
@@ -377,16 +358,11 @@ async def get_live_news_items(force_refresh: bool = False) -> List[dict]:
             if i < len(buckets[cat]):
                 balanced.append(buckets[cat][i])
 
-    cleaned = [
-        {k: v for k, v in item.items() if k != "timestamp"}
-        for item in balanced[:48]
-    ]
-
+    cleaned = [{k: v for k, v in item.items() if k != "timestamp"} for item in balanced[:48]]
     if cleaned:
         _NEWS_CACHE["items"] = cleaned
         _NEWS_CACHE["timestamp"] = now
         return cleaned
-
     return cached_items  # type: ignore[return-value]
 
 
@@ -397,10 +373,6 @@ async def get_tech_india_news(
     limit: int = Query(32, ge=1, le=48),
     refresh: bool = Query(False),
 ):
-    """
-    Live real-time news feed for Big Tech & Indian B.Tech dream companies.
-    Use category=opportunities to return ONLY hiring and funding items (no layoffs).
-    """
     items = await get_live_news_items(force_refresh=refresh)
 
     if category == "opportunities":
@@ -415,11 +387,7 @@ async def get_tech_india_news(
 
     if company and company.lower() != "all":
         q = company.lower().strip()
-        items = [
-            it
-            for it in items
-            if it["company"].lower() == q or q in it["title"].lower()
-        ]
+        items = [it for it in items if it["company"].lower() == q or q in it["title"].lower()]
 
     return {
         "provider": "RecruitOS FastAPI Live RSS",

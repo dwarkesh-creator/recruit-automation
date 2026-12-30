@@ -25,8 +25,12 @@ wheels/
 
 # Environment
 .env
+*.env
+backend/.env
 .env.local
 .env.*.local
+!.env.example
+!backend/.env.example
 
 # IDEs
 .vscode/
@@ -42,10 +46,13 @@ logs/
 # Database
 *.db
 *.sqlite
-*.sqlite3
+*.sqlite*
+backend/data/
 
 # Uploads
 uploads/
+backend/uploads/
+*.enc
 *.pdf
 *.docx
 

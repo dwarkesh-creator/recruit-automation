@@ -1,16 +1,16 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
+// Uses Vite dev proxy (/api/v1 -> http://127.0.0.1:8000/api/v1) in dev, or explicit VITE_API_URL in production
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 6000,
+  timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Add token to requests
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
@@ -22,7 +22,6 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Only clear real tokens on 401; never kick Live Demo Mode users out
 api.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -42,9 +41,10 @@ export const authAPI = {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     }),
   getMe: () => api.get('/auth/me'),
+  deleteAccount: () => api.post('/auth/delete'),
 };
 
-// Candidate APIs
+// Candidate & Resume APIs (encrypted at rest, strictly user-scoped)
 export const candidateAPI = {
   createProfile: (data) => api.post('/candidates/profile', data),
   getProfile: () => api.get('/candidates/profile'),
@@ -56,13 +56,26 @@ export const candidateAPI = {
     });
   },
   getResumes: () => api.get('/candidates/resume'),
-  getATSSuggestions: (resumeId, jobId) =>
-    api.get(`/candidates/resume/${resumeId}/ats-suggestions`, {
-      params: { job_id: jobId },
-    }),
+  deleteResume: (resumeId) => api.delete(`/candidates/resume/${resumeId}`),
+  downloadResume: (resumeId) =>
+    api.get(`/candidates/resume/${resumeId}/download`, { responseType: 'blob' }),
+  tailorResume: (jobPayload) => api.post('/candidates/resume/tailor', jobPayload),
+  deleteAllData: () => api.delete('/account/data'),
 };
 
-// Jobs APIs
+// Saved Jobs & Swipes APIs (persisted per user, never auto-applied)
+export const savedJobsAPI = {
+  list: () => api.get('/saved-jobs'),
+  save: (payload) => api.post('/saved-jobs', payload),
+  updateStatus: (id, status) => api.patch(`/saved-jobs/${id}`, { status }),
+  remove: (id) => api.delete(`/saved-jobs/${id}`),
+  removeByKey: (jobKey) => api.delete(`/saved-jobs/by-key/${encodeURIComponent(jobKey)}`),
+  listSwipes: () => api.get('/swipes'),
+  recordSwipe: (payload) => api.post('/swipes', payload),
+  undoSwipe: (jobKey) => api.delete(`/swipes/by-key/${encodeURIComponent(jobKey)}`),
+};
+
+// Legacy stubs retained for compatibility with any existing imports
 export const jobsAPI = {
   getJobs: (params) => api.get('/jobs/', { params }),
   getJob: (jobId) => api.get(`/jobs/${jobId}`),
@@ -70,33 +83,25 @@ export const jobsAPI = {
   getLocations: () => api.get('/jobs/locations/list'),
 };
 
-// Matching APIs
 export const matchingAPI = {
   getFeed: (params) => api.get('/matching/feed', { params }),
   swipe: (matchId, direction) =>
-    api.post(`/matching/swipe/${matchId}`, null, {
-      params: { direction },
-    }),
+    api.post(`/matching/swipe/${matchId}`, null, { params: { direction } }),
   refreshMatches: () => api.post('/matching/refresh-matches'),
 };
 
-// Applications APIs
 export const applicationsAPI = {
   apply: (data) => api.post('/applications/apply', data),
   getMyApplications: () => api.get('/applications/'),
-  getApplicationDetails: (applicationId) =>
-    api.get(`/applications/${applicationId}`),
+  getApplicationDetails: (applicationId) => api.get(`/applications/${applicationId}`),
   updateStatus: (applicationId, status, notes) =>
     api.patch(`/applications/${applicationId}/status`, null, {
       params: { status_update: status, notes },
     }),
 };
 
-// Live Tech & Campus News API
 export const newsAPI = {
   getTechIndiaNews: (params) => api.get('/news/tech-india', { params }),
 };
 
 export default api;
-
-// Add request interceptor\n// TODO: Add auth token to headers

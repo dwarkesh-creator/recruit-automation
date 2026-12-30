@@ -25,7 +25,7 @@ export default function Login() {
       const response = await authAPI.login(params);
       loginWithToken(response.data.access_token);
       toast.success('Welcome back!');
-      navigate('/dashboard');
+      navigate(response.data.onboarding_completed ? '/swipe' : '/onboarding');
     } catch (err) {
       setError(
         err.response?.data?.detail ||
@@ -37,53 +37,59 @@ export default function Login() {
   };
 
   return (
-    <LampLoginStage defaultOn={false}>
+    <LampLoginStage defaultOn={true}>
       <div className="space-y-6">
         <div className="text-center space-y-1.5">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Welcome Back
           </h1>
-          <p className="text-xs sm:text-sm text-zinc-400">
+          <p className="text-xs sm:text-sm text-[#CBB6A9]">
             Enter your details to access your account
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-400/30 px-3.5 py-2.5 text-xs text-rose-200">
+            <div role="alert" className="rounded-xl bg-rose-500/12 border border-rose-400/35 px-3.5 py-2.5 text-xs text-rose-200">
               {error}
             </div>
           )}
 
           <div className="relative">
-            <Mail className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+            <label htmlFor="email" className="sr-only">Email Address</label>
+            <Mail className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9E877A]" />
             <input
               id="email"
+              name="email"
               type="email"
+              autoComplete="email"
               required
               placeholder="Email Address"
               value={formData.email}
               onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-              className="w-full rounded-xl border border-white/10 bg-black/35 pl-10 pr-4 py-3 text-sm text-white placeholder-zinc-500 transition-all focus:border-amber-300/60 focus:outline-none focus:ring-2 focus:ring-amber-300/20"
+              className="input-clean pl-10 pr-4 py-3"
             />
           </div>
 
           <div className="relative">
-            <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+            <label htmlFor="password" className="sr-only">Password</label>
+            <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9E877A]" />
             <input
               id="password"
+              name="password"
               type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
               required
               placeholder="Password"
               value={formData.password}
               onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-              className="w-full rounded-xl border border-white/10 bg-black/35 pl-10 pr-10 py-3 text-sm text-white placeholder-zinc-500 transition-all focus:border-amber-300/60 focus:outline-none focus:ring-2 focus:ring-amber-300/20"
+              className="input-clean pl-10 pr-10 py-3"
             />
             <button
               type="button"
               onClick={() => setShowPassword((s) => !s)}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-amber-200 transition-colors"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-[#9E877A] hover:text-[#FDBA74] transition-colors"
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -92,7 +98,7 @@ export default function Login() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-400 px-5 py-3 text-sm font-bold text-zinc-950 shadow-[0_10px_30px_-10px_rgba(250,204,21,0.75)] transition-all hover:brightness-105 active:scale-[0.98] disabled:opacity-50"
+            className="btn-primary w-full py-3 text-sm font-semibold"
           >
             {loading ? 'Signing in...' : 'Sign In'}
             {!loading && <ArrowRight className="h-4 w-4" />}
@@ -101,7 +107,7 @@ export default function Login() {
 
         <div className="flex items-center gap-3">
           <div className="h-px flex-1 bg-white/10" />
-          <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
+          <span className="text-[10px] font-mono uppercase tracking-widest text-[#9E877A]">
             or continue with
           </span>
           <div className="h-px flex-1 bg-white/10" />
@@ -113,17 +119,17 @@ export default function Login() {
             onClick={() => {
               enterDemoMode();
               toast.success('Opened interactive demo');
-              navigate('/dashboard');
+              navigate('/swipe');
             }}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-xs font-medium text-zinc-200 hover:border-amber-300/40 hover:bg-white/[0.08] transition-colors"
+            className="btn-secondary py-2.5 text-xs"
           >
-            <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+            <Sparkles className="h-3.5 w-3.5 text-[#FB923C]" />
             Live Demo
           </button>
 
           <Link
             to="/register"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-xs font-medium text-zinc-200 hover:border-amber-300/40 hover:bg-white/[0.08] transition-colors"
+            className="btn-secondary py-2.5 text-xs"
           >
             Create Account
           </Link>

@@ -654,25 +654,27 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
     };
   }
 
-  // Final fallback: Hacker News Algolia (most reliable)
+  // Final fallback: Hacker News Algolia (most reliable) - ALWAYS fetch more items
   try {
+    console.log('Fetching from Hacker News Algolia...');
     const query =
       category === 'layoffs'
-        ? 'layoffs job cuts'
+        ? 'layoffs job cuts tech'
         : category === 'funding'
-        ? 'raises Series A B seed funding'
+        ? 'raises Series A B C seed funding startup'
         : category === 'hiring'
-        ? 'hiring engineers jobs'
-        : 'startup india tech hiring funding';
+        ? 'hiring engineers jobs software developer'
+        : 'startup tech google amazon microsoft flipkart hiring funding';
 
     const hnUrl =
       `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}` +
-      `&restrictSearchableAttributes=title&tags=story&hitsPerPage=50`;
+      `&restrictSearchableAttributes=title&tags=story&hitsPerPage=80`;
 
     const res = await fetch(hnUrl);
     if (!res.ok) throw new Error('HN API failed');
     const data = await res.json();
     const hits = Array.isArray(data.hits) ? data.hits : [];
+    console.log(`Hacker News returned ${hits.length} items`);
     const seen = new Set();
 
     let items = hits
@@ -682,32 +684,34 @@ export async function fetchTechIndiaNews({ category = 'all', company = 'all', li
         if (NON_OPPORTUNITY_RE.test(title)) return null;
         const cat = inferNewsCategory(title);
         const co = inferCompany(title);
-        if (!cat || !co) return null;
+        // Allow items without company/category - we'll show them anyway
         const key = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
         if (seen.has(key)) return null;
         seen.add(key);
         return {
           id: h.objectID,
           title,
-          short_label: cat === 'funding' ? 'Funding Round' : cat === 'hiring' ? 'Hiring Engineers' : 'Workforce Update',
+          short_label: cat === 'funding' ? 'Funding Round' : cat === 'hiring' ? 'Hiring Engineers' : 'Tech News',
           url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
           source: 'Hacker News Live',
-          company: co,
-          category: cat,
+          company: co || 'Tech Industry',
+          category: cat || 'general',
           published_at: h.created_at || new Date().toISOString(),
         };
       })
       .filter(Boolean);
 
     if (category === 'opportunities') {
-      items = items.filter((i) => i.category === 'funding');
+      items = items.filter((i) => i.category === 'funding' || i.category === 'hiring');
     } else if (category !== 'all') {
       items = items.filter((i) => i.category === category);
     }
     if (company && company !== 'all') {
       const q = company.toLowerCase();
-      items = items.filter((i) => i.company.toLowerCase() === q || i.title.toLowerCase().includes(q));
+      items = items.filter((i) => i.company.toLowerCase().includes(q) || i.title.toLowerCase().includes(q));
     }
+
+    console.log(`Hacker News filtered to ${items.length} items`);
 
     return {
       provider: 'Live Public Feed (Verified)',

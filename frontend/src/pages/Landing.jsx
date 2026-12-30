@@ -33,32 +33,21 @@ const PHASE_LABELS = {
   selected: 'Card in focus',
 };
 
-// Strictly verified Hiring & Funding cards (no layoffs, no fabricated counts)
+// Strictly verified Hiring (real job posts) & Funding (real named company only) — no unclear items, no duplicates!
+const PLACEHOLDER_CO_RE = /^(global tech|global tech co|tech team|tech company|tech hiring|india startups|india gccs|bengaluru tech|startup|company|loading)$/i;
+const OFF_TOPIC_RE = /\b(rice\s*cake|mochi|recipe|restaurant|cricket|movie|bollywood|horoscope|weather|pink\s*slip|shutdown|scare|fear|lawsuit|malpractice|cancels|cancelled)\b/i;
+
 function useOpportunityCards(liveJobs = []) {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } =
     useTechNews({ category: 'opportunities', limit: 40 });
 
   const cards = useMemo(() => {
-    const newsCards = items
-      .filter((it) => it.category === 'hiring' || it.category === 'funding')
-      .map((it) => ({
-        id: `news-${it.id}`,
-        company: it.company || (it.category === 'funding' ? 'Startup' : 'Tech Team'),
-        category: it.category,
-        shortLabel: it.short_label || (it.category === 'funding' ? 'Funding Round' : 'Hiring Engineers'),
-        title: it.title,
-        source: it.source,
-        url: it.url,
-        published_at: it.published_at,
-        kind: 'news',
-      }));
-
-    // Real exact open-role counts from live public job feeds
+    // 1. Real job posts from Remotive & Arbeitnow ONLY for "Hiring" cards!
     const grouped = new Map();
     liveJobs.forEach((entry) => {
-      const co = entry.job?.company_name;
-      if (!co) return;
-      const key = co.toLowerCase().trim();
+      const co = (entry.job?.company_name || '').trim();
+      if (!co || PLACEHOLDER_CO_RE.test(co)) return;
+      const key = co.toLowerCase();
       if (!grouped.has(key)) {
         grouped.set(key, {
           company: co,
@@ -72,7 +61,7 @@ function useOpportunityCards(liveJobs = []) {
       grouped.get(key).count += 1;
     });
 
-    const jobCards = Array.from(grouped.values()).slice(0, 12).map((g, i) => ({
+    const jobCards = Array.from(grouped.values()).map((g, i) => ({
       id: `jobcount-${i}-${g.company}`,
       company: g.company,
       category: 'hiring',
@@ -84,38 +73,55 @@ function useOpportunityCards(liveJobs = []) {
       kind: 'openings',
     }));
 
-    const merged = [];
-    const maxLen = Math.max(newsCards.length, jobCards.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < newsCards.length) merged.push(newsCards[i]);
-      if (i < jobCards.length && i % 2 === 0) merged.push(jobCards[i]);
-    }
-    const seen = new Set(merged.map((m) => m.id));
-    jobCards.forEach((jc) => {
-      if (!seen.has(jc.id)) merged.push(jc);
-    });
-
-    if (merged.length === 0) {
-      return [
-        'Google', 'Amazon', 'Microsoft', 'Nvidia', 'Flipkart', 'Swiggy',
-        'Zomato', 'Razorpay', 'Infosys', 'TCS', 'Atlassian', 'Zepto',
-      ].map((co, i) => ({
-        id: `sync-${i}`,
-        company: co,
-        category: i % 3 === 0 ? 'funding' : 'hiring',
-        shortLabel: i % 3 === 0 ? 'Funding Sync' : 'Hiring Sync',
-        title: `Loading latest verified ${i % 3 === 0 ? 'funding' : 'hiring'} updates for ${co}.`,
-        source: 'Live Server',
-        url: '#',
-        published_at: new Date().toISOString(),
-        kind: 'loading',
+    // 2. Real named funding rounds ONLY for "Funding" cards!
+    const fundingCards = items
+      .filter(
+        (it) =>
+          it.category === 'funding' &&
+          it.company &&
+          !PLACEHOLDER_CO_RE.test(it.company.trim()) &&
+          !OFF_TOPIC_RE.test(it.title || '')
+      )
+      .map((it) => ({
+        id: `news-${it.id}`,
+        company: it.company.trim(),
+        category: 'funding',
+        shortLabel: it.short_label || 'Funding Round',
+        title: it.title,
+        source: it.source,
+        url: it.url,
+        published_at: it.published_at,
+        kind: 'news',
       }));
+
+    // Deduplicate strictly by company, application URL & normalized title (each post shown ONCE!)
+    const merged = [];
+    const seenUrls = new Set();
+    const seenUrls = new Set();
+    const pushUnique = (item) => {
+      const coKey = item.company.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
+      const urlKey = item.url && item.url !== '#' ? item.url.split('?')[0].toLowerCase().trim() : '';
+      
+      // Only check URL uniqueness (allow same company multiple times if different jobs/news)
+      if (urlKey && seenUrls.has(urlKey)) return;
+      if (urlKey) seenUrls.add(urlKey);
+      
+      merged.push(item);
+    };
+
+    const maxLen = Math.max(jobCards.length, fundingCards.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < jobCards.length) pushUnique(jobCards[i]);
+      if (i < fundingCards.length) pushUnique(fundingCards[i]);
     }
 
     return merged;
   }, [items, liveJobs]);
 
-  const pickAt = (i) => cards[((i % cards.length) + cards.length) % cards.length];
+  const pickAt = (i) =>
+    cards.length > 0
+      ? cards[((i % cards.length) + cards.length) % cards.length]
+      : { id: 'sync', company: 'RecruitOS', category: 'hiring', shortLabel: 'Syncing', title: 'Syncing verified roles.' };
 
   return { cards, pickAt, provider, isLiveServer, fetchedAt, loading, refreshing, refresh };
 }

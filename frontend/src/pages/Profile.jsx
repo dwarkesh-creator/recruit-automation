@@ -1,51 +1,47 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { CloudUpload, Github, Plus, X, Save, FileText, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  CloudUpload,
+  Plus,
+  X,
+  Save,
+  FileText,
+  Trash2,
+  ShieldCheck,
+  AlertTriangle,
+} from 'lucide-react';
 import { candidateAPI } from '../services/api';
 import { useApp } from '../context/AppContext';
-import { fetchGitHubProfile, getDiceBearAvatarUrl, analyzeResumeLocally } from '../services/freeApis';
+import { analyzeResumeLocally } from '../services/freeApis';
 
 export default function Profile() {
+  const navigate = useNavigate();
   const {
     isDemoMode,
     demoProfile,
     setDemoProfile,
     demoResumes,
     addDemoResume,
-    apiSettings,
-    updateApiSettings,
+    removeResume,
+    deleteMyData,
+    refreshLiveJobs,
   } = useApp();
 
   const [profile, setProfile] = useState(demoProfile);
   const [resumes, setResumes] = useState(demoResumes);
   const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const [skillInput, setSkillInput] = useState('');
   const [locationInput, setLocationInput] = useState('');
-  const [ghUser, setGhUser] = useState(demoProfile.github_username || '');
-  const [ghLoading, setGhLoading] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [hfToken, setHfToken] = useState(apiSettings.hfToken || '');
+  const [confirmMode, setConfirmMode] = useState(null); // null | 'data' | 'account'
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    if (isDemoMode) return;
-    (async () => {
-      try {
-        const [pRes, rRes] = await Promise.all([
-          candidateAPI.getProfile(),
-          candidateAPI.getResumes(),
-        ]);
-        if (pRes.data) setProfile({ ...demoProfile, ...pRes.data });
-        if (rRes.data) setResumes(rRes.data);
-      } catch {
-        // Keep demo values editable
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDemoMode]);
-
-  const avatarUrl =
-    profile.avatar_url ||
-    getDiceBearAvatarUrl(profile.avatar_seed || profile.full_name || 'RecruitOS', apiSettings.avatarStyle);
+    setProfile(demoProfile);
+    setResumes(demoResumes);
+  }, [demoProfile, demoResumes]);
 
   const localAts = analyzeResumeLocally(
     resumes[0]?.file_name || 'resume.pdf',
@@ -53,51 +49,76 @@ export default function Profile() {
     ['Python', 'React', 'TypeScript', 'Java', 'SQL', 'Docker', 'AWS', 'REST APIs']
   );
 
-  const handleGitHubImport = async () => {
-    if (!ghUser.trim()) return toast.error('Enter a GitHub username');
-    setGhLoading(true);
-    try {
-      const data = await fetchGitHubProfile(ghUser);
-      const mergedSkills = Array.from(
-        new Set([...(profile.technical_skills || []), ...(data.top_languages || [])])
-      );
-      const updated = {
-        ...profile,
-        github_url: data.html_url,
-        github_username: data.login,
-        avatar_url: data.avatar_url,
-        technical_skills: mergedSkills,
-      };
-      setProfile(updated);
-      setDemoProfile(updated);
-      toast.success(`Imported ${data.top_languages.length} languages from @${data.login}`);
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      setGhLoading(false);
-    }
-  };
-
   const handleResumeUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setLoading(true);
+    setUploadError('');
+
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!['pdf', 'docx'].includes(ext || '')) {
+      setUploadError('Only PDF and DOCX files are allowed.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadError('File must be 10 MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+
+    setUploading(true);
     try {
-      if (!isDemoMode) await candidateAPI.uploadResume(file).catch(() => {});
-      const analysis = analyzeResumeLocally(file.name, profile.technical_skills || [], [
-        'Python', 'React', 'SQL', 'Docker', 'AWS', 'TypeScript',
-      ]);
-      const newResume = {
-        id: Date.now(),
-        file_name: file.name,
-        ats_score: analysis.score,
-        uploaded_at: new Date().toISOString(),
-      };
-      addDemoResume(newResume);
-      setResumes((prev) => [newResume, ...prev]);
-      toast.success(`Resume analyzed — ATS score ${analysis.score}/100`);
+      if (isDemoMode) {
+        const analysis = analyzeResumeLocally(file.name, profile.technical_skills || [], [
+          'Python', 'React', 'SQL', 'Docker', 'AWS', 'TypeScript',
+        ]);
+        const newResume = {
+          id: Date.now(),
+          file_name: file.name,
+          ats_score: analysis.score,
+          uploaded_at: new Date().toISOString(),
+          parsed_data: {
+            skills: profile.technical_skills || [],
+            experience: [],
+            projects: [],
+          },
+        };
+        addDemoResume(newResume);
+        toast.success(`Uploaded ${file.name} (demo)`);
+      } else {
+        const res = await candidateAPI.uploadResume(file);
+        const saved = res.data;
+        addDemoResume(saved);
+        const parsedSkills = saved?.parsed_data?.skills || [];
+        if (parsedSkills.length > 0) {
+          setProfile((prev) => {
+            const seen = new Set((prev.technical_skills || []).map((s) => s.toLowerCase()));
+            const merged = [...(prev.technical_skills || [])];
+            for (const s of parsedSkills) {
+              if (!seen.has(s.toLowerCase())) {
+                seen.add(s.toLowerCase());
+                merged.push(s);
+              }
+            }
+            return { ...prev, technical_skills: merged };
+          });
+        }
+        toast.success(`Encrypted & parsed ${saved.file_name}`);
+      }
+    } catch (err) {
+      setUploadError(err.response?.data?.detail || 'Could not upload resume. Check file type and size.');
     } finally {
-      setLoading(false);
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleDeleteResume = async (resumeId) => {
+    try {
+      await removeResume(resumeId);
+      toast.success('Resume deleted');
+    } catch {
+      toast.error('Could not delete resume');
     }
   };
 
@@ -105,20 +126,57 @@ export default function Profile() {
     e.preventDefault();
     setLoading(true);
     try {
-      if (!isDemoMode) await candidateAPI.createProfile(profile).catch(() => {});
-      setDemoProfile(profile);
-      updateApiSettings({ hfToken: hfToken.trim() });
+      const payload = {
+        degree: profile.degree || null,
+        specialization: profile.specialization || null,
+        cgpa: profile.cgpa !== '' && profile.cgpa !== null && profile.cgpa !== undefined ? Number(profile.cgpa) : null,
+        graduation_year:
+          profile.graduation_year !== '' && profile.graduation_year !== null && profile.graduation_year !== undefined
+            ? Number(profile.graduation_year)
+            : null,
+        technical_skills: profile.technical_skills || [],
+        preferences: profile.preferences || {},
+        onboarding_completed: true,
+      };
+      if (!isDemoMode) {
+        const res = await candidateAPI.createProfile(payload);
+        setDemoProfile(res.data);
+      } else {
+        setDemoProfile({ ...profile, ...payload });
+      }
+      refreshLiveJobs(payload.technical_skills);
       toast.success('Profile saved');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Could not save profile');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmMode) return;
+    const wipeAccount = confirmMode === 'account';
+    setDeleting(true);
+    try {
+      await deleteMyData({ deleteAccount: wipeAccount });
+      toast.success(wipeAccount ? 'Account & all data deleted' : 'All personal data deleted');
+      setConfirmMode(null);
+      if (wipeAccount) {
+        navigate('/login', { replace: true });
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Could not delete data');
+    } finally {
+      setDeleting(false);
     }
   };
 
   const addSkill = () => {
     const val = skillInput.trim();
     if (!val) return;
-    if (!(profile.technical_skills || []).some((s) => s.toLowerCase() === val.toLowerCase())) {
-      setProfile({ ...profile, technical_skills: [...(profile.technical_skills || []), val] });
+    const current = profile.technical_skills || [];
+    if (!current.some((s) => s.toLowerCase() === val.toLowerCase())) {
+      setProfile({ ...profile, technical_skills: [...current, val] });
     }
     setSkillInput('');
   };
@@ -127,136 +185,181 @@ export default function Profile() {
     const val = locationInput.trim();
     if (!val) return;
     const locs = profile.preferences?.locations || [];
-    setProfile({ ...profile, preferences: { ...profile.preferences, locations: [...locs, val] } });
+    if (!locs.some((l) => l.toLowerCase() === val.toLowerCase())) {
+      setProfile({
+        ...profile,
+        preferences: { ...profile.preferences, locations: [...locs, val] },
+      });
+    }
     setLocationInput('');
   };
 
   return (
-    <form onSubmit={handleSubmit} className="max-w-4xl mx-auto space-y-6">
+    <form onSubmit={handleSubmit} className="mx-auto w-full max-w-2xl min-w-0 space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <img
-            src={avatarUrl}
-            alt={profile.full_name}
-            className="h-14 w-14 rounded-2xl border border-slate-200 bg-slate-100 object-cover"
-          />
-          <div>
-            <h1 className="font-display text-2xl font-bold text-slate-900">
-              {profile.full_name || 'Your Profile'}
-            </h1>
-            <p className="text-sm text-slate-500">
-              {profile.degree} · {profile.specialization}
-            </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F8EFEA]">Profile</h1>
+            {isDemoMode && <span className="badge-demo">Demo</span>}
           </div>
+          <p className="text-xs sm:text-sm text-[#CBB6A9] mt-0.5">
+            Powers your match score and truthful resume drafts
+          </p>
         </div>
+
         <button type="submit" disabled={loading} className="btn-primary shrink-0">
           <Save className="h-4 w-4" />
-          {loading ? 'Saving...' : 'Save changes'}
+          {loading ? 'Saving...' : 'Save'}
         </button>
       </div>
 
-      {/* Resume Upload */}
-      <div className="surface-card p-6 space-y-4">
-        <div className="flex items-center justify-between">
+      {/* 1. Resume Upload (Encrypted at rest) */}
+      <section className="surface-card p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">Resume</h2>
-            <p className="text-xs text-slate-500">Upload a PDF or DOCX to check ATS readiness</p>
+            <h2 className="font-display text-base font-bold text-[#F8EFEA]">Resume</h2>
+            <p className="text-xs text-[#CBB6A9] flex items-center gap-1 mt-0.5">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+              PDF or DOCX, up to 10 MB · Stored encrypted
+            </p>
           </div>
-          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-mono text-xs font-semibold text-emerald-700">
-            ATS {localAts.score}/100
-          </span>
+          {resumes.length > 0 && typeof resumes[0]?.ats_score === 'number' && (
+            <div className="flex items-center gap-2">
+              {isDemoMode && <span className="badge-demo">Demo</span>}
+              <span className="rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-300">
+                ATS {Math.round(resumes[0].ats_score)}/100
+              </span>
+            </div>
+          )}
         </div>
 
-        <label className="block cursor-pointer rounded-xl border-2 border-dashed border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/30 p-6 text-center transition-colors">
-          <CloudUpload className="mx-auto h-7 w-7 text-slate-400" />
-          <p className="mt-2 text-sm font-medium text-slate-800">Click to upload resume</p>
-          <p className="mt-0.5 text-xs text-slate-500">PDF or DOCX, up to 10MB</p>
-          <input type="file" accept=".pdf,.docx" onChange={handleResumeUpload} className="hidden" />
+        <label className="block cursor-pointer rounded-xl border-2 border-dashed border-line hover:border-[#F95B1C] hover:bg-[#F95B1C]/5 p-5 text-center transition-colors">
+          <CloudUpload className="mx-auto h-6 w-6 text-[#FB923C]" />
+          <p className="mt-2 text-sm font-medium text-[#F8EFEA]">
+            {uploading ? 'Encrypting & parsing...' : 'Tap to upload resume'}
+          </p>
+          <input
+            id="profile-resume-input"
+            type="file"
+            accept=".pdf,.docx"
+            disabled={uploading}
+            onChange={handleResumeUpload}
+            className="hidden"
+          />
         </label>
+
+        {uploadError && (
+          <div role="alert" className="rounded-xl border border-rose-400/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-200">
+            {uploadError}
+          </div>
+        )}
 
         {resumes.length > 0 && (
           <div className="space-y-2">
             {resumes.map((r) => (
-              <div key={r.id} className="flex items-center justify-between rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5 text-sm">
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#130905] border border-line px-3.5 py-2.5 text-sm min-w-0"
+              >
                 <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="text-slate-800 truncate">{r.file_name}</span>
+                  <FileText className="h-4 w-4 text-[#9E877A] shrink-0" />
+                  <span className="text-[#F8EFEA] truncate">{r.file_name}</span>
                 </div>
-                <span className="font-mono text-xs font-medium text-emerald-700 shrink-0">{r.ats_score}/100</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {typeof r.ats_score === 'number' && (
+                    <span className="font-mono text-xs font-medium text-emerald-300">
+                      {Math.round(r.ats_score)}/100
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Delete ${r.file_name}`}
+                    onClick={() => handleDeleteResume(r.id)}
+                    className="rounded-lg p-1 text-[#9E877A] hover:bg-[#2A170E] hover:text-rose-300 transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         )}
+      </section>
 
-        {localAts.missing.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-xs text-slate-500 mr-1">Suggested:</span>
-            {localAts.missing.map((kw) => (
-              <button
-                key={kw}
-                type="button"
-                onClick={() => setProfile({ ...profile, technical_skills: [...(profile.technical_skills || []), kw] })}
-                className="rounded-full bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 px-2.5 py-0.5 text-xs text-slate-600 transition-colors"
-              >
-                + {kw}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* 2. Education */}
+      <section className="surface-card p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-base font-bold text-[#F8EFEA]">Education</h2>
+          <p className="text-xs text-[#CBB6A9]">Degree, branch, graduation year, and CGPA</p>
+        </div>
 
-      {/* Education */}
-      <div className="surface-card p-6 space-y-4">
-        <h2 className="font-display text-base font-bold text-slate-900">Education</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="label-clean">Full name</label>
-            <input type="text" value={profile.full_name || ''} onChange={(e) => setProfile({ ...profile, full_name: e.target.value })} className="input-clean" />
+            <label htmlFor="edu-degree" className="label-clean">Degree</label>
+            <input
+              id="edu-degree"
+              type="text"
+              value={profile.degree || ''}
+              onChange={(e) => setProfile({ ...profile, degree: e.target.value })}
+              placeholder="e.g. B.Tech"
+              className="input-clean"
+            />
           </div>
           <div>
-            <label className="label-clean">Degree</label>
-            <input type="text" value={profile.degree || ''} onChange={(e) => setProfile({ ...profile, degree: e.target.value })} className="input-clean" />
+            <label htmlFor="edu-branch" className="label-clean">Branch</label>
+            <input
+              id="edu-branch"
+              type="text"
+              value={profile.specialization || ''}
+              onChange={(e) => setProfile({ ...profile, specialization: e.target.value })}
+              placeholder="e.g. Computer Science"
+              className="input-clean"
+            />
           </div>
           <div>
-            <label className="label-clean">Specialization</label>
-            <input type="text" value={profile.specialization || ''} onChange={(e) => setProfile({ ...profile, specialization: e.target.value })} className="input-clean" />
+            <label htmlFor="edu-year" className="label-clean">Graduation year</label>
+            <input
+              id="edu-year"
+              type="number"
+              value={profile.graduation_year ?? ''}
+              onChange={(e) =>
+                setProfile({
+                  ...profile,
+                  graduation_year: e.target.value === '' ? '' : parseInt(e.target.value, 10),
+                })
+              }
+              placeholder="e.g. 2026"
+              className="input-clean"
+            />
           </div>
           <div>
-            <label className="label-clean">Institution</label>
-            <input type="text" value={profile.institution || ''} onChange={(e) => setProfile({ ...profile, institution: e.target.value })} className="input-clean" />
-          </div>
-          <div>
-            <label className="label-clean">CGPA</label>
-            <input type="number" step="0.01" min="0" max="10" value={profile.cgpa || ''} onChange={(e) => setProfile({ ...profile, cgpa: parseFloat(e.target.value) || 0 })} className="input-clean" />
-          </div>
-          <div>
-            <label className="label-clean">Graduation year</label>
-            <input type="number" value={profile.graduation_year || ''} onChange={(e) => setProfile({ ...profile, graduation_year: parseInt(e.target.value, 10) || 2026 })} className="input-clean" />
+            <label htmlFor="edu-cgpa" className="label-clean">CGPA</label>
+            <input
+              id="edu-cgpa"
+              type="number"
+              step="0.01"
+              min="0"
+              max="10"
+              value={profile.cgpa ?? ''}
+              onChange={(e) =>
+                setProfile({
+                  ...profile,
+                  cgpa: e.target.value === '' ? '' : parseFloat(e.target.value),
+                })
+              }
+              placeholder="e.g. 8.5"
+              className="input-clean"
+            />
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Skills + GitHub Import */}
-      <div className="surface-card p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">Skills</h2>
-            <p className="text-xs text-slate-500">Add manually or import languages from GitHub</p>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={ghUser}
-              onChange={(e) => setGhUser(e.target.value)}
-              placeholder="GitHub username"
-              className="input-clean py-1.5 text-xs w-40"
-            />
-            <button type="button" onClick={handleGitHubImport} disabled={ghLoading} className="btn-secondary py-1.5 px-3 text-xs shrink-0">
-              {ghLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Github className="h-3.5 w-3.5" />}
-              Import
-            </button>
-          </div>
+      {/* 3. Skills */}
+      <section className="surface-card p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-base font-bold text-[#F8EFEA]">Skills</h2>
+          <p className="text-xs text-[#CBB6A9]">Match scores on Discover use only these verified skills</p>
         </div>
 
         <div className="flex gap-2">
@@ -266,45 +369,84 @@ export default function Profile() {
             onChange={(e) => setSkillInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addSkill())}
             placeholder="Add a skill (e.g. React, Python, SQL)"
-            className="input-clean flex-1"
+            className="input-clean flex-1 min-w-0"
           />
-          <button type="button" onClick={addSkill} className="btn-secondary px-4">
+          <button type="button" onClick={addSkill} className="btn-secondary px-4 shrink-0">
             <Plus className="h-4 w-4" /> Add
           </button>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {(profile.technical_skills || []).map((skill, idx) => (
-            <span key={`${skill}-${idx}`} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-800">
-              {skill}
-              <button
-                type="button"
-                onClick={() => setProfile({ ...profile, technical_skills: profile.technical_skills.filter((_, i) => i !== idx) })}
-                className="text-slate-400 hover:text-slate-800"
+          {(profile.technical_skills || []).length === 0 ? (
+            <p className="text-xs text-[#9E877A]">
+              No skills added yet. Add skills to unlock match scores on live jobs.
+            </p>
+          ) : (
+            (profile.technical_skills || []).map((skill, idx) => (
+              <span
+                key={`${skill}-${idx}`}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#21120B] border border-line px-3 py-1 text-xs font-medium text-[#F8EFEA]"
               >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
+                {skill}
+                <button
+                  type="button"
+                  aria-label={`Remove ${skill}`}
+                  onClick={() =>
+                    setProfile({
+                      ...profile,
+                      technical_skills: profile.technical_skills.filter((_, i) => i !== idx),
+                    })
+                  }
+                  className="text-[#9E877A] hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))
+          )}
         </div>
-      </div>
 
-      {/* Preferences & Links */}
-      <div className="surface-card p-6 space-y-5">
-        <h2 className="font-display text-base font-bold text-slate-900">Preferences &amp; links</h2>
+        {localAts.missing.length > 0 && isDemoMode && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-xs text-[#9E877A] mr-1">Add quickly:</span>
+            {localAts.missing.map((kw) => (
+              <button
+                key={kw}
+                type="button"
+                onClick={() =>
+                  setProfile({
+                    ...profile,
+                    technical_skills: [...(profile.technical_skills || []), kw],
+                  })
+                }
+                className="rounded-full bg-[#130905] border border-line hover:border-[#FB923C]/40 hover:text-[#FDBA74] px-2.5 py-0.5 text-xs text-[#CBB6A9] transition-colors"
+              >
+                + {kw}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 4. Preferences */}
+      <section className="surface-card p-5 space-y-4">
+        <h2 className="font-display text-base font-bold text-[#F8EFEA]">Preferences</h2>
 
         <div className="space-y-2.5">
-          <label className="label-clean">Preferred locations</label>
+          <label htmlFor="pref-loc" className="label-clean">Preferred locations</label>
           <div className="flex gap-2">
             <input
+              id="pref-loc"
               type="text"
               value={locationInput}
               onChange={(e) => setLocationInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addLocation())}
               placeholder="Bangalore, Hyderabad, Remote..."
-              className="input-clean flex-1"
+              className="input-clean flex-1 min-w-0"
             />
-            <button type="button" onClick={addLocation} className="btn-secondary px-4">Add</button>
+            <button type="button" onClick={addLocation} className="btn-secondary px-4 shrink-0">
+              Add
+            </button>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {(profile.preferences?.locations || []).map((loc, idx) => (
@@ -312,13 +454,17 @@ export default function Profile() {
                 {loc}
                 <button
                   type="button"
+                  aria-label={`Remove ${loc}`}
                   onClick={() =>
                     setProfile({
                       ...profile,
-                      preferences: { ...profile.preferences, locations: profile.preferences.locations.filter((_, i) => i !== idx) },
+                      preferences: {
+                        ...profile.preferences,
+                        locations: profile.preferences.locations.filter((_, i) => i !== idx),
+                      },
                     })
                   }
-                  className="text-slate-400 hover:text-slate-800 ml-1"
+                  className="text-[#9E877A] hover:text-white ml-1"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -327,81 +473,110 @@ export default function Profile() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
           <div>
-            <label className="label-clean">
+            <label htmlFor="pref-min" className="label-clean">
               Min package: ₹{((profile.preferences?.min_package || 400000) / 100000).toFixed(1)}L / yr
             </label>
             <input
+              id="pref-min"
               type="range"
               min={200000}
               max={2000000}
               step={50000}
               value={profile.preferences?.min_package || 400000}
-              onChange={(e) => setProfile({ ...profile, preferences: { ...profile.preferences, min_package: Number(e.target.value) } })}
-              className="w-full accent-indigo-600"
+              onChange={(e) =>
+                setProfile({
+                  ...profile,
+                  preferences: { ...profile.preferences, min_package: Number(e.target.value) },
+                })
+              }
+              className="w-full accent-[#F95B1C]"
             />
           </div>
           <div>
-            <label className="label-clean">
+            <label htmlFor="pref-max" className="label-clean">
               Max package: ₹{((profile.preferences?.max_package || 1000000) / 100000).toFixed(1)}L / yr
             </label>
             <input
+              id="pref-max"
               type="range"
               min={300000}
               max={3500000}
               step={50000}
               value={profile.preferences?.max_package || 1000000}
-              onChange={(e) => setProfile({ ...profile, preferences: { ...profile.preferences, max_package: Number(e.target.value) } })}
-              className="w-full accent-indigo-600"
+              onChange={(e) =>
+                setProfile({
+                  ...profile,
+                  preferences: { ...profile.preferences, max_package: Number(e.target.value) },
+                })
+              }
+              className="w-full accent-[#F95B1C]"
             />
           </div>
         </div>
+      </section>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+      {/* 5. Privacy & Delete My Data */}
+      <section className="surface-card border-rose-400/20 p-5 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-rose-300 shrink-0 mt-0.5" />
           <div>
-            <label className="label-clean">LinkedIn URL</label>
-            <input type="url" value={profile.linkedin_url || ''} onChange={(e) => setProfile({ ...profile, linkedin_url: e.target.value })} className="input-clean" />
-          </div>
-          <div>
-            <label className="label-clean">GitHub URL</label>
-            <input type="url" value={profile.github_url || ''} onChange={(e) => setProfile({ ...profile, github_url: e.target.value })} className="input-clean" />
-          </div>
-          <div>
-            <label className="label-clean">Portfolio URL</label>
-            <input type="url" value={profile.portfolio_url || ''} onChange={(e) => setProfile({ ...profile, portfolio_url: e.target.value })} className="input-clean" />
+            <h2 className="font-display text-base font-bold text-[#F8EFEA]">Privacy &amp; data</h2>
+            <p className="text-xs text-[#CBB6A9] mt-0.5">
+              Permanently erase your encrypted resumes, parsed text, skills, saved jobs, and swipe history.
+            </p>
           </div>
         </div>
-      </div>
 
-      {/* Collapsible Optional Free AI Key */}
-      <div className="surface-card overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="w-full flex items-center justify-between px-6 py-4 text-left hover:bg-slate-50 transition-colors"
-        >
-          <div>
-            <p className="text-sm font-semibold text-slate-900">Optional: Free AI drafting key</p>
-            <p className="text-xs text-slate-500">Connect a free Hugging Face token to upgrade recruiter note drafting</p>
+        {!confirmMode ? (
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => setConfirmMode('data')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 transition-colors"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete my data
+            </button>
+            {!isDemoMode && (
+              <button
+                type="button"
+                onClick={() => setConfirmMode('account')}
+                className="btn-secondary py-2 px-4 text-xs text-rose-200 hover:border-rose-400/40"
+              >
+                Delete account
+              </button>
+            )}
           </div>
-          {showAdvanced ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
-        </button>
-        {showAdvanced && (
-          <div className="px-6 pb-5 pt-1 border-t border-slate-100 space-y-2">
-            <label className="label-clean">Hugging Face token (stored locally in your browser)</label>
-            <input
-              type="password"
-              value={hfToken}
-              onChange={(e) => setHfToken(e.target.value)}
-              placeholder="hf_... (optional — leave blank for built-in smart templates)"
-              className="input-clean font-mono text-xs"
-            />
+        ) : (
+          <div className="rounded-xl border border-rose-400/40 bg-rose-500/10 p-4 space-y-3">
+            <p className="text-xs text-rose-100 leading-relaxed">
+              {confirmMode === 'account'
+                ? 'This permanently deletes your login account, encrypted resumes, and all saved data. This cannot be undone.'
+                : 'This permanently deletes your encrypted resumes, profile details, saved jobs, and swipe history. This cannot be undone.'}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmMode(null)}
+                disabled={deleting}
+                className="btn-secondary py-2 px-4 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={deleting}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 transition-colors"
+              >
+                {deleting ? 'Deleting...' : 'Confirm delete'}
+              </button>
+            </div>
           </div>
         )}
-      </div>
+      </section>
     </form>
   );
 }
-
-// Add profile completion indicator\n// TODO: Show percentage complete

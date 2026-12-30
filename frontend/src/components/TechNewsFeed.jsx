@@ -22,15 +22,9 @@ const COMPANY_CHIPS = [
   'Infosys',
 ];
 
-const CATEGORY_BADGE_LIGHT = {
-  layoffs: 'bg-rose-50 text-rose-700 border-rose-200',
-  funding: 'bg-amber-50 text-amber-700 border-amber-200',
-  hiring: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-};
-
 const CATEGORY_BADGE_DARK = {
   layoffs: 'bg-rose-500/15 text-rose-300 border-rose-400/30',
-  funding: 'bg-amber-400/15 text-amber-300 border-amber-300/30',
+  funding: 'bg-[#F95B1C]/15 text-[#FDBA74] border-[#FB923C]/35',
   hiring: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
 };
 
@@ -119,36 +113,36 @@ export function DashboardNewsPanel() {
   return (
     <section className="surface-card overflow-hidden">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-slate-100">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-line">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-              <Newspaper className="h-4 w-4 text-slate-600" />
+            <h2 className="font-display text-base font-bold text-[#F8EFEA] flex items-center gap-2">
+              <Newspaper className="h-4 w-4 text-[#FB923C]" />
               Tech &amp; Placement Pulse
             </h2>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
                 isLiveServer
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                  : 'bg-[#21120B] text-[#CBB6A9] border-line'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  isLiveServer ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  isLiveServer ? 'bg-emerald-400 animate-pulse' : 'bg-[#FB923C]'
                 }`}
               />
               {provider}
             </span>
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-[#CBB6A9]">
             Real-time layoffs, funding &amp; campus hiring updates across Big Tech and Indian engineering employers
           </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           {fetchedAt && (
-            <span className="text-[11px] font-mono text-slate-400">
+            <span className="text-[11px] font-mono text-[#9E877A]">
               Updated {formatRelativeTime(fetchedAt)}
             </span>
           )}
@@ -165,21 +159,23 @@ export function DashboardNewsPanel() {
       </div>
 
       {/* Category Tabs + Company Filter Bar */}
-      <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 w-fit">
+      <div className="px-6 py-3 bg-[#130905] border-b border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-[#21120B] border border-line p-0.5 w-fit">
           {CATEGORY_TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setCategory(tab.id)}
-              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+              className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
                 category === tab.id
-                  ? 'bg-white text-slate-900 shadow-subtle'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#F95B1C] text-white'
+                  : 'text-[#CBB6A9] hover:text-[#F8EFEA]'
               }`}
             >
               {tab.label}
-              <span className="ml-1.5 font-mono text-[10px] text-slate-400">{counts[tab.id]}</span>
+              <span className={`ml-1.5 font-mono text-[10px] ${category === tab.id ? 'text-white/80' : 'text-[#9E877A]'}`}>
+                {counts[tab.id]}
+              </span>
             </button>
           ))}
         </div>
@@ -190,10 +186,10 @@ export function DashboardNewsPanel() {
               key={c}
               type="button"
               onClick={() => setCompany(c)}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
                 company === c
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                  ? 'bg-[#F95B1C] text-white border-[#F95B1C]'
+                  : 'bg-[#180D08] text-[#CBB6A9] border-line hover:border-line-strong hover:text-[#F8EFEA]'
               }`}
             >
               {c}
@@ -207,21 +203,21 @@ export function DashboardNewsPanel() {
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="rounded-xl border border-slate-100 bg-slate-50 p-4 space-y-2.5 animate-pulse">
+              <div key={i} className="rounded-xl border border-line bg-[#130905] p-4 space-y-2.5 animate-pulse">
                 <div className="flex gap-2">
-                  <div className="h-4 w-16 rounded bg-slate-200" />
-                  <div className="h-4 w-20 rounded bg-slate-200" />
+                  <div className="h-4 w-16 rounded bg-[#2A170E]" />
+                  <div className="h-4 w-20 rounded bg-[#2A170E]" />
                 </div>
-                <div className="h-4 w-full rounded bg-slate-200" />
-                <div className="h-4 w-3/4 rounded bg-slate-200" />
+                <div className="h-4 w-full rounded bg-[#2A170E]" />
+                <div className="h-4 w-3/4 rounded bg-[#2A170E]" />
               </div>
             ))}
           </div>
         ) : visibleItems.length === 0 ? (
           <div className="py-10 text-center space-y-2">
-            <p className="text-sm text-slate-500">
-              No live headlines matched <span className="font-medium text-slate-800">{company}</span> in{' '}
-              <span className="font-medium text-slate-800">{category}</span>.
+            <p className="text-sm text-[#CBB6A9]">
+              No live headlines matched <span className="font-medium text-[#F8EFEA]">{company}</span> in{' '}
+              <span className="font-medium text-[#F8EFEA]">{category}</span>.
             </p>
             <button
               type="button"
@@ -243,32 +239,32 @@ export function DashboardNewsPanel() {
                   href={item.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="group rounded-xl border border-slate-200/80 bg-white p-4 hover:border-slate-300 hover:shadow-card transition-all flex flex-col justify-between gap-3"
+                  className="group rounded-xl border border-line bg-[#130905] p-4 hover:border-[#F95B1C]/45 hover:bg-[#1E100A] transition-colors flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                            CATEGORY_BADGE_LIGHT[item.category] || CATEGORY_BADGE_LIGHT.hiring
+                            CATEGORY_BADGE_DARK[item.category] || CATEGORY_BADGE_DARK.hiring
                           }`}
                         >
                           {item.category}
                         </span>
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                        <span className="rounded-md bg-[#21120B] border border-line px-2 py-0.5 text-[11px] font-medium text-[#E8D5C8]">
                           {item.company}
                         </span>
                       </div>
-                      <ExternalLink className="h-3.5 w-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 transition-colors" />
+                      <ExternalLink className="h-3.5 w-3.5 text-[#9E877A] group-hover:text-[#FDBA74] shrink-0 transition-colors" />
                     </div>
 
-                    <h3 className="text-sm font-semibold text-slate-900 group-hover:text-emerald-700 leading-snug line-clamp-2 transition-colors">
+                    <h3 className="text-sm font-semibold text-[#F8EFEA] group-hover:text-[#FDBA74] leading-snug line-clamp-2 transition-colors">
                       {item.title}
                     </h3>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-                    <span className="truncate font-medium text-slate-600">{item.source}</span>
+                  <div className="flex items-center justify-between text-[11px] text-[#9E877A] pt-2 border-t border-line">
+                    <span className="truncate font-medium text-[#CBB6A9]">{item.source}</span>
                     <span className="font-mono shrink-0">{formatRelativeTime(item.published_at)}</span>
                   </div>
                 </a>
@@ -310,8 +306,8 @@ export function LoginNewsTicker({ isLit = true }) {
   if (loading && items.length === 0) {
     return (
       <div className="mx-auto w-full max-w-4xl px-5 pb-3">
-        <div className="rounded-xl border border-white/15 bg-zinc-900/80 px-4 py-3 text-xs text-zinc-300 flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-amber-300 animate-pulse" />
+        <div className="rounded-xl border border-line bg-[#180D08]/95 px-4 py-3 text-xs text-[#CBB6A9] flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-[#F95B1C] animate-pulse" />
           Loading live Big Tech &amp; placement news...
         </div>
       </div>
@@ -327,13 +323,13 @@ export function LoginNewsTicker({ isLit = true }) {
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       className="mx-auto w-full max-w-4xl px-5 pb-3 transition-opacity duration-500"
-      style={{ opacity: isLit ? 1 : 0.85 }}
+      style={{ opacity: isLit ? 1 : 0.9 }}
     >
-      <div className="rounded-xl border border-white/15 bg-[#121216]/90 backdrop-blur-md px-4 py-3 shadow-lg">
+      <div className="rounded-xl border border-line bg-[#180D08]/95 backdrop-blur-md px-4 py-3 shadow-card">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300 shrink-0">
-              <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-emerald-400 animate-pulse' : 'bg-amber-300'}`} />
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F95B1C]/15 border border-[#FB923C]/35 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74] shrink-0">
+              <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-[#F95B1C] animate-pulse' : 'bg-[#FB923C]'}`} />
               {isLiveServer ? 'Live News' : 'Live Feed'}
             </span>
 
@@ -349,23 +345,23 @@ export function LoginNewsTicker({ isLit = true }) {
               href={current.url}
               target="_blank"
               rel="noreferrer"
-              className="text-xs sm:text-[13px] text-zinc-100 hover:text-amber-200 truncate transition-colors inline-flex items-center gap-1.5 min-w-0"
+              className="text-xs sm:text-[13px] text-[#E8D5C8] hover:text-[#FDBA74] truncate transition-colors inline-flex items-center gap-1.5 min-w-0"
             >
-              <span className="font-semibold text-white shrink-0">{current.company}:</span>
+              <span className="font-semibold text-[#F8EFEA] shrink-0">{current.company}:</span>
               <span className="truncate">{current.title}</span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" />
             </a>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <span className="hidden lg:inline font-mono text-[10px] text-zinc-400 mr-1.5">
+            <span className="hidden lg:inline font-mono text-[10px] text-[#9E877A] mr-1.5">
               {current.source} · {formatRelativeTime(current.published_at)}
             </span>
             <button
               type="button"
               onClick={refresh}
               aria-label="Refresh news"
-              className="flex h-6 w-6 items-center justify-center rounded-md border border-white/15 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-line text-[#CBB6A9] hover:text-[#F8EFEA] hover:bg-[#2A170E] transition-colors"
             >
               <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
@@ -373,7 +369,7 @@ export function LoginNewsTicker({ isLit = true }) {
               type="button"
               onClick={() => setIndex((i) => (i - 1 + items.length) % items.length)}
               aria-label="Previous headline"
-              className="flex h-6 w-6 items-center justify-center rounded-md border border-white/15 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-line text-[#CBB6A9] hover:text-[#F8EFEA] hover:bg-[#2A170E] transition-colors"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -381,7 +377,7 @@ export function LoginNewsTicker({ isLit = true }) {
               type="button"
               onClick={() => setIndex((i) => (i + 1) % items.length)}
               aria-label="Next headline"
-              className="flex h-6 w-6 items-center justify-center rounded-md border border-white/15 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-line text-[#CBB6A9] hover:text-[#F8EFEA] hover:bg-[#2A170E] transition-colors"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
@@ -392,7 +388,7 @@ export function LoginNewsTicker({ isLit = true }) {
   );
 }
 
-// Dark-mode Tech & Placement News section matching the Linear/Vercel Landing page aesthetic
+// Warm-dark Tech & Placement News section aligned to unified design tokens
 export function LandingNewsSection() {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } = useTechNews();
   const [category, setCategory] = useState('all');
@@ -413,39 +409,39 @@ export function LandingNewsSection() {
   }, [items, category]);
 
   return (
-    <section id="news" className="border-b border-white/[0.08] bg-[#09090B]">
+    <section id="news" className="border-b border-line bg-[#0D0502]">
       <div className="mx-auto max-w-6xl px-5 py-16 sm:px-6 lg:py-20">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-white">
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-[#F8EFEA]">
                 Tech &amp; placement news
               </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-[#34D399]">
-                <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-[#10B981] animate-pulse' : 'bg-amber-300'}`} />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#FB923C]/35 bg-[#F95B1C]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#FDBA74]">
+                <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-[#F95B1C] animate-pulse' : 'bg-[#FB923C]'}`} />
                 {isLiveServer ? 'Live Server' : provider}
               </span>
             </div>
-            <p className="text-sm text-[#A1A1AA]">
+            <p className="text-sm text-[#CBB6A9]">
               Real-time layoffs, funding rounds, and hiring updates from Google, Amazon, Microsoft, Nvidia, and Indian tech firms.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex rounded-md border border-white/[0.08] bg-[#121418] p-0.5">
+            <div className="inline-flex rounded-xl border border-line bg-[#180D08] p-0.5">
               {CATEGORY_TABS.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setCategory(tab.id)}
-                  className={`rounded-[5px] px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                     category === tab.id
-                      ? 'bg-[#10B981] text-[#09090B]'
-                      : 'text-[#A1A1AA] hover:text-white'
+                      ? 'bg-[#F95B1C] text-white'
+                      : 'text-[#CBB6A9] hover:text-[#F8EFEA]'
                   }`}
                 >
                   {tab.label}
-                  <span className={`ml-1 font-mono text-[10px] ${category === tab.id ? 'text-[#052E16]' : 'text-[#71717A]'}`}>
+                  <span className={`ml-1 font-mono text-[10px] ${category === tab.id ? 'text-white/80' : 'text-[#9E877A]'}`}>
                     {counts[tab.id]}
                   </span>
                 </button>
@@ -457,7 +453,7 @@ export function LandingNewsSection() {
               onClick={refresh}
               disabled={refreshing || loading}
               aria-label="Refresh news"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.1] bg-[#121418] text-[#A1A1AA] hover:text-white hover:border-white/[0.2] transition-colors"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-line bg-[#180D08] text-[#CBB6A9] hover:text-[#F8EFEA] hover:border-line-strong transition-colors"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
@@ -467,15 +463,15 @@ export function LandingNewsSection() {
         {loading && items.length === 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="rounded-lg border border-white/[0.08] bg-[#121418] p-4 space-y-3 animate-pulse">
-                <div className="h-4 w-28 rounded bg-white/10" />
-                <div className="h-4 w-full rounded bg-white/10" />
-                <div className="h-4 w-2/3 rounded bg-white/10" />
+              <div key={i} className="rounded-2xl border border-line bg-[#180D08] p-4 space-y-3 animate-pulse">
+                <div className="h-4 w-28 rounded bg-[#2A170E]" />
+                <div className="h-4 w-full rounded bg-[#2A170E]" />
+                <div className="h-4 w-2/3 rounded bg-[#2A170E]" />
               </div>
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="rounded-lg border border-white/[0.08] bg-[#121418] p-8 text-center text-sm text-[#A1A1AA]">
+          <div className="rounded-2xl border border-line bg-[#180D08] p-8 text-center text-sm text-[#CBB6A9]">
             Unable to load live headlines right now. Click Refresh to try again.
           </div>
         ) : (
@@ -486,7 +482,7 @@ export function LandingNewsSection() {
                 href={item.url}
                 target="_blank"
                 rel="noreferrer"
-                className="group rounded-lg border border-white/[0.08] bg-[#121418] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] hover:border-white/[0.18] transition-colors flex flex-col justify-between gap-4"
+                className="group rounded-2xl border border-line bg-[#180D08] p-4 hover:border-[#F95B1C]/45 hover:bg-[#1E100A] transition-colors flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -498,19 +494,19 @@ export function LandingNewsSection() {
                       >
                         {item.category}
                       </span>
-                      <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-[#E4E4E7]">
+                      <span className="rounded bg-[#21120B] border border-line px-2 py-0.5 text-[11px] font-medium text-[#E8D5C8]">
                         {item.company}
                       </span>
                     </div>
-                    <ExternalLink className="h-3.5 w-3.5 text-[#71717A] group-hover:text-[#34D399] shrink-0 transition-colors" />
+                    <ExternalLink className="h-3.5 w-3.5 text-[#9E877A] group-hover:text-[#FDBA74] shrink-0 transition-colors" />
                   </div>
-                  <h3 className="text-sm font-medium text-white group-hover:text-[#6EE7B7] leading-snug line-clamp-3 transition-colors">
+                  <h3 className="text-sm font-medium text-[#F8EFEA] group-hover:text-[#FDBA74] leading-snug line-clamp-3 transition-colors">
                     {item.title}
                   </h3>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-[#71717A] pt-2 border-t border-white/[0.06]">
-                  <span className="truncate">{item.source}</span>
+                <div className="flex items-center justify-between text-[11px] text-[#9E877A] pt-2 border-t border-line">
+                  <span className="truncate text-[#CBB6A9]">{item.source}</span>
                   <span className="font-mono shrink-0">{formatRelativeTime(item.published_at)}</span>
                 </div>
               </a>
@@ -519,7 +515,7 @@ export function LandingNewsSection() {
         )}
 
         {fetchedAt && (
-          <p className="mt-4 text-[11px] font-mono text-[#71717A]">
+          <p className="mt-4 text-[11px] font-mono text-[#9E877A]">
             Synced {formatRelativeTime(fetchedAt)} from {provider}
           </p>
         )}
