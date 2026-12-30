@@ -75,15 +75,34 @@ function useOpportunityCards(liveJobs = []) {
 
     // 2. ALL news items - show everything we can get!
     const newsCards = items
+      .map((it) => {
+        // Extract company name properly - prioritize it.company, fallback to infer from title
+        let companyName = it.company ? it.company.trim() : null;
+        
+        // If no company or it's a placeholder, try to extract from title
+        if (!companyName || PLACEHOLDER_CO_RE.test(companyName)) {
+          const titleMatch = it.title?.match(/^([A-Z][a-zA-Z0-9&.\-\s]{2,}?)(?:\s+(?:raises|raised|bags|secures|hires|is\s+hiring|to\s+hire|announces))/);
+          if (titleMatch) {
+            companyName = titleMatch[1].trim();
+          } else {
+            companyName = 'Tech Industry'; // Ultimate fallback
+          }
+        }
+        
+        return {
+          ...it,
+          company: companyName,
+        };
+      })
       .filter((it) => {
-        // Be lenient - show items even without perfect company match
-        const notPlaceholder = !PLACEHOLDER_CO_RE.test((it.company || '').trim());
+        // Filter out off-topic and placeholder companies
+        const notPlaceholder = !PLACEHOLDER_CO_RE.test(it.company);
         const notOffTopic = !OFF_TOPIC_RE.test(it.title || '');
         return notPlaceholder && notOffTopic;
       })
       .map((it) => ({
         id: `news-${it.id}`,
-        company: it.company ? it.company.trim() : 'Tech Industry',
+        company: it.company,
         category: it.category || 'general',
         shortLabel: it.short_label || 'Tech News',
         title: it.title,
@@ -113,6 +132,7 @@ function useOpportunityCards(liveJobs = []) {
     }
 
     console.log(`Landing page cards: ${merged.length} total (${jobCards.length} jobs + ${newsCards.length} news)`);
+    console.log('Sample companies:', merged.slice(0, 5).map(c => c.company));
 
     return merged;
   }, [items, liveJobs]);
