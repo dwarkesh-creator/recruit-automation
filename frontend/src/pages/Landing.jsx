@@ -94,12 +94,10 @@ function useOpportunityCards(liveJobs = []) {
         kind: 'news',
       }));
 
-    // Deduplicate strictly by company, application URL & normalized title (each post shown ONCE!)
+    // Deduplicate by URL only (allow multiple news from same company)
     const merged = [];
     const seenUrls = new Set();
-    const seenUrls = new Set();
     const pushUnique = (item) => {
-      const coKey = item.company.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
       const urlKey = item.url && item.url !== '#' ? item.url.split('?')[0].toLowerCase().trim() : '';
       
       // Only check URL uniqueness (allow same company multiple times if different jobs/news)
