@@ -39,7 +39,7 @@ const OFF_TOPIC_RE = /\b(rice\s*cake|mochi|recipe|restaurant|cricket|movie|bolly
 
 function useOpportunityCards(liveJobs = []) {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } =
-    useTechNews({ category: 'opportunities', limit: 40 });
+    useTechNews({ category: 'all', limit: 80 });
 
   const cards = useMemo(() => {
     // 1. Real job posts from Remotive & Arbeitnow ONLY for "Hiring" cards!
@@ -73,20 +73,19 @@ function useOpportunityCards(liveJobs = []) {
       kind: 'openings',
     }));
 
-    // 2. Real named funding rounds ONLY for "Funding" cards!
-    const fundingCards = items
-      .filter(
-        (it) =>
-          it.category === 'funding' &&
-          it.company &&
-          !PLACEHOLDER_CO_RE.test(it.company.trim()) &&
-          !OFF_TOPIC_RE.test(it.title || '')
-      )
+    // 2. ALL news items - show everything we can get!
+    const newsCards = items
+      .filter((it) => {
+        // Be lenient - show items even without perfect company match
+        const notPlaceholder = !PLACEHOLDER_CO_RE.test((it.company || '').trim());
+        const notOffTopic = !OFF_TOPIC_RE.test(it.title || '');
+        return notPlaceholder && notOffTopic;
+      })
       .map((it) => ({
         id: `news-${it.id}`,
-        company: it.company.trim(),
-        category: 'funding',
-        shortLabel: it.short_label || 'Funding Round',
+        company: it.company ? it.company.trim() : 'Tech Industry',
+        category: it.category || 'general',
+        shortLabel: it.short_label || 'Tech News',
         title: it.title,
         source: it.source,
         url: it.url,
@@ -107,11 +106,13 @@ function useOpportunityCards(liveJobs = []) {
       merged.push(item);
     };
 
-    const maxLen = Math.max(jobCards.length, fundingCards.length);
+    const maxLen = Math.max(jobCards.length, newsCards.length);
     for (let i = 0; i < maxLen; i++) {
       if (i < jobCards.length) pushUnique(jobCards[i]);
-      if (i < fundingCards.length) pushUnique(fundingCards[i]);
+      if (i < newsCards.length) pushUnique(newsCards[i]);
     }
+
+    console.log(`Landing page cards: ${merged.length} total (${jobCards.length} jobs + ${newsCards.length} news)`);
 
     return merged;
   }, [items, liveJobs]);
