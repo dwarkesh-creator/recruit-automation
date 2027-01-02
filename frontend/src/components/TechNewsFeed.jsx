@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { RefreshCw, ExternalLink, ChevronLeft, ChevronRight, Newspaper } from 'lucide-react';
+import { RefreshCw, ExternalLink, ChevronLeft, ChevronRight } from 'lucide-react';
 import { fetchTechIndiaNews, formatRelativeTime } from '../services/freeApis';
 
 const CATEGORY_TABS = [
@@ -7,19 +7,6 @@ const CATEGORY_TABS = [
   { id: 'hiring', label: 'Hiring' },
   { id: 'funding', label: 'Funding' },
   { id: 'layoffs', label: 'Layoffs' },
-];
-
-const COMPANY_CHIPS = [
-  'All',
-  'Google',
-  'Amazon',
-  'Microsoft',
-  'Nvidia',
-  'Flipkart',
-  'Swiggy',
-  'Zomato',
-  'TCS',
-  'Infosys',
 ];
 
 const CATEGORY_BADGE_DARK = {
@@ -83,9 +70,10 @@ export function useTechNews({ category = 'all', limit = 32 } = {}) {
 
 export function DashboardNewsPanel() {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } = useTechNews();
-  const [category, setCategory] = useState('all');
+  const [category, setCategory] = useState('hiring');
   const [company, setCompany] = useState('All');
   const [showAll, setShowAll] = useState(false);
+  const companies = useMemo(() => [...new Set(items.map((item) => item.company).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [items]);
 
   const counts = useMemo(
     () => ({
@@ -108,177 +96,140 @@ export function DashboardNewsPanel() {
     });
   }, [items, category, company]);
 
-  const visibleItems = showAll ? filtered.slice(0, 14) : filtered.slice(0, 6);
+  const visibleItems = showAll ? filtered : filtered.slice(0, 6);
 
   return (
-    <section className="surface-card overflow-hidden">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-line">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="font-display text-base font-bold text-[#F8EFEA] flex items-center gap-2">
-              <Newspaper className="h-4 w-4 text-[#FB923C]" />
-              Tech &amp; Placement Pulse
-            </h2>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
-                isLiveServer
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
-                  : 'bg-[#21120B] text-[#CBB6A9] border-line'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  isLiveServer ? 'bg-emerald-400 animate-pulse' : 'bg-[#FB923C]'
-                }`}
-              />
-              {provider}
-            </span>
-          </div>
-          <p className="text-xs text-[#CBB6A9]">
-            Real-time layoffs, funding &amp; campus hiring updates across Big Tech and Indian engineering employers
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3 shrink-0">
+    <section aria-labelledby="placement-news-heading" className="rounded-lg border border-line theme-bg-surface">
+      {/* Header row */}
+      <div className="flex items-start sm:items-center justify-between gap-4 px-6 pt-6 pb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2 min-w-0">
+          <h2 id="placement-news-heading" className="font-display text-base font-bold theme-text-primary">
+            Tech &amp; Placement Pulse
+          </h2>
           {fetchedAt && (
-            <span className="text-[11px] font-mono text-[#9E877A]">
-              Updated {formatRelativeTime(fetchedAt)}
+            <span className="text-xs theme-text-muted">
+              <span className="hidden sm:inline">· </span>{isLiveServer ? 'Live' : provider} · Updated {formatRelativeTime(fetchedAt)}
             </span>
           )}
-          <button
-            type="button"
-            onClick={refresh}
-            disabled={refreshing || loading}
-            className="btn-secondary py-1.5 px-3 text-xs"
+        </div>
+
+        <button
+          type="button"
+          onClick={refresh}
+          aria-busy={refreshing}
+          className="inline-flex items-center gap-2 rounded-lg border border-line theme-bg-surface px-3 py-1.5 text-xs font-medium theme-text-primary hover:border-line-strong theme-hover transition-colors shrink-0 cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Underline tabs + Company select (no grey band, no nested box) */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 sm:border-b sm:border-line px-6">
+        <div className="flex items-center gap-6 overflow-x-auto whitespace-nowrap border-b border-line sm:border-b-0 sm:-mb-px" role="tablist" aria-label="News categories">
+          {CATEGORY_TABS.map((tab) => {
+            const active = category === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setCategory(tab.id);
+                  setShowAll(false);
+                }}
+                className={`inline-flex items-center gap-1.5 border-b-2 pb-3 pt-1 text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'theme-border-accent theme-text-primary font-semibold'
+                    : 'border-transparent theme-text-secondary theme-text-hover'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="font-mono text-xs theme-text-muted">{counts[tab.id]}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <label className="flex items-center gap-2 pb-4 sm:pb-2 text-xs theme-text-secondary shrink-0 border-b border-line sm:border-b-0">
+          <span>Company</span>
+          <select
+            aria-label="Filter news by company"
+            value={company}
+            onChange={(event) => {
+              setCompany(event.target.value);
+              setShowAll(false);
+            }}
+            className="rounded-lg border border-line theme-bg-surface px-3 py-1.5 text-xs theme-text-primary focus:outline-none focus:border-accent"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-      </div>
-
-      {/* Category Tabs + Company Filter Bar */}
-      <div className="px-6 py-3 bg-[#130905] border-b border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-[#21120B] border border-line p-0.5 w-fit">
-          {CATEGORY_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setCategory(tab.id)}
-              className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
-                category === tab.id
-                  ? 'bg-[#F95B1C] text-white'
-                  : 'text-[#CBB6A9] hover:text-[#F8EFEA]'
-              }`}
-            >
-              {tab.label}
-              <span className={`ml-1.5 font-mono text-[10px] ${category === tab.id ? 'text-white/80' : 'text-[#9E877A]'}`}>
-                {counts[tab.id]}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {COMPANY_CHIPS.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setCompany(c)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                company === c
-                  ? 'bg-[#F95B1C] text-white border-[#F95B1C]'
-                  : 'bg-[#180D08] text-[#CBB6A9] border-line hover:border-line-strong hover:text-[#F8EFEA]'
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* News Items Grid */}
-      <div className="p-6">
-        {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="rounded-xl border border-line bg-[#130905] p-4 space-y-2.5 animate-pulse">
-                <div className="flex gap-2">
-                  <div className="h-4 w-16 rounded bg-[#2A170E]" />
-                  <div className="h-4 w-20 rounded bg-[#2A170E]" />
-                </div>
-                <div className="h-4 w-full rounded bg-[#2A170E]" />
-                <div className="h-4 w-3/4 rounded bg-[#2A170E]" />
-              </div>
+            <option value="All">All companies</option>
+            {companies.map((name) => (
+              <option key={name} value={name}>{name}</option>
             ))}
-          </div>
+          </select>
+        </label>
+      </div>
+
+      {/* Single flat list separated by 1px dividers */}
+      <div className="px-6">
+        {loading ? (
+          <ul className="divide-y divide-line">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <li key={i} className="py-4 space-y-2 animate-pulse">
+                <div className="h-4 w-3/4 rounded theme-bg-hover" />
+                <div className="h-3 w-48 rounded theme-bg-hover" />
+              </li>
+            ))}
+          </ul>
         ) : visibleItems.length === 0 ? (
-          <div className="py-10 text-center space-y-2">
-            <p className="text-sm text-[#CBB6A9]">
-              No live headlines matched <span className="font-medium text-[#F8EFEA]">{company}</span> in{' '}
-              <span className="font-medium text-[#F8EFEA]">{category}</span>.
+          <div className="py-10 text-center space-y-3">
+            <p className="text-sm theme-text-secondary">
+              No headlines matched <span className="font-medium theme-text-primary">{company}</span> in{' '}
+              <span className="font-medium theme-text-primary">{category}</span>.
             </p>
             <button
               type="button"
-              onClick={() => {
-                setCategory('all');
-                setCompany('All');
-              }}
-              className="btn-secondary py-1.5 px-3 text-xs"
+              onClick={() => { setCategory('hiring'); setCompany('All'); }}
+              className="text-xs font-semibold theme-text-accent hover:underline"
             >
               Clear filters
             </button>
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <ul className="divide-y divide-line">
               {visibleItems.map((item) => (
-                <a
-                  key={item.id}
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="group rounded-xl border border-line bg-[#130905] p-4 hover:border-[#F95B1C]/45 hover:bg-[#1E100A] transition-colors flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                            CATEGORY_BADGE_DARK[item.category] || CATEGORY_BADGE_DARK.hiring
-                          }`}
-                        >
-                          {item.category}
-                        </span>
-                        <span className="rounded-md bg-[#21120B] border border-line px-2 py-0.5 text-[11px] font-medium text-[#E8D5C8]">
-                          {item.company}
-                        </span>
-                      </div>
-                      <ExternalLink className="h-3.5 w-3.5 text-[#9E877A] group-hover:text-[#FDBA74] shrink-0 transition-colors" />
-                    </div>
-
-                    <h3 className="text-sm font-semibold text-[#F8EFEA] group-hover:text-[#FDBA74] leading-snug line-clamp-2 transition-colors">
+                <li key={item.id}>
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 sm:gap-6 py-4 transition-colors"
+                  >
+                    <h3 className="min-w-0 flex-1 text-sm font-medium theme-text-primary group-hover:underline leading-snug">
                       {item.title}
                     </h3>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px] text-[#9E877A] pt-2 border-t border-line">
-                    <span className="truncate font-medium text-[#CBB6A9]">{item.source}</span>
-                    <span className="font-mono shrink-0">{formatRelativeTime(item.published_at)}</span>
-                  </div>
-                </a>
+                    <div className="flex items-center gap-2 text-xs theme-text-muted shrink-0">
+                      <span className="font-medium theme-text-secondary">{item.company}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate max-w-[140px]">{item.source}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono whitespace-nowrap">{formatRelativeTime(item.published_at)}</span>
+                    </div>
+                  </a>
+                </li>
               ))}
-            </div>
+            </ul>
 
             {filtered.length > 6 && (
-              <div className="mt-4 flex justify-center">
+              <div className="border-t border-line py-4">
                 <button
                   type="button"
                   onClick={() => setShowAll((s) => !s)}
-                  className="btn-secondary py-1.5 px-4 text-xs"
+                  className="text-sm font-medium theme-text-accent hover:underline"
                 >
-                  {showAll ? 'Show fewer' : `Show ${Math.min(14, filtered.length) - 6} more headlines`}
+                  {showAll ? 'Show less' : `View all (${filtered.length})`}
                 </button>
               </div>
             )}
@@ -330,7 +281,7 @@ export function LoginNewsTicker({ isLit = true }) {
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="inline-flex items-center gap-1.5 rounded-md bg-[#F95B1C]/15 border border-[#FB923C]/35 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74] shrink-0">
               <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-[#F95B1C] animate-pulse' : 'bg-[#FB923C]'}`} />
-              {isLiveServer ? 'Live News' : 'Live Feed'}
+              {isLiveServer ? 'Live' : 'Live Feed'}
             </span>
 
             <span
@@ -391,7 +342,7 @@ export function LoginNewsTicker({ isLit = true }) {
 // Warm-dark Tech & Placement News section aligned to unified design tokens
 export function LandingNewsSection() {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } = useTechNews();
-  const [category, setCategory] = useState('all');
+  const [category, setCategory] = useState('hiring');
 
   const counts = useMemo(
     () => ({
@@ -419,7 +370,7 @@ export function LandingNewsSection() {
               </h2>
               <span className="inline-flex items-center gap-1.5 rounded-md border border-[#FB923C]/35 bg-[#F95B1C]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#FDBA74]">
                 <span className={`h-1.5 w-1.5 rounded-full ${isLiveServer ? 'bg-[#F95B1C] animate-pulse' : 'bg-[#FB923C]'}`} />
-                {isLiveServer ? 'Live Server' : provider}
+                {isLiveServer ? 'Live' : provider}
               </span>
             </div>
             <p className="text-sm text-[#CBB6A9]">
