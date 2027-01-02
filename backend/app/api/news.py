@@ -37,6 +37,33 @@ RSS_FEEDS = [
         ),
     },
     {
+        "category": "hiring",
+        "url": (
+            "https://news.google.com/rss/search?"
+            "q=(TCS+OR+Infosys+OR+Wipro+OR+HCLTech+OR+Cognizant+OR+Accenture+OR+Capgemini+OR+%22Tech+Mahindra%22)"
+            "+(%22campus+drive%22+OR+%22campus+hiring%22+OR+freshers+OR+%22graduate+trainee%22+OR+%22off-campus%22+OR+internship)+India"
+            "&hl=en-IN&gl=IN&ceid=IN:en"
+        ),
+    },
+    {
+        "category": "hiring",
+        "url": (
+            "https://news.google.com/rss/search?"
+            "q=(Google+OR+Microsoft+OR+Amazon+OR+Adobe+OR+Salesforce+OR+Oracle+OR+Cisco+OR+SAP+OR+Flipkart+OR+Razorpay+OR+PhonePe+OR+Paytm+OR+Zomato+OR+Swiggy+OR+Meesho+OR+Zoho)"
+            "+(internship+OR+%22graduate+program%22+OR+%22early+career%22+OR+freshers+OR+%22campus+recruitment%22+OR+%22entry+level+jobs%22)+India"
+            "&hl=en-IN&gl=IN&ceid=IN:en"
+        ),
+    },
+    {
+        "category": "hiring",
+        "url": (
+            "https://news.google.com/rss/search?"
+            "q=(Qualcomm+OR+%22Texas+Instruments%22+OR+NVIDIA+OR+Intel+OR+Samsung+OR+Siemens+OR+%22L%26T%22)"
+            "+(hiring+OR+internship+OR+%22graduate+engineer+trainee%22+OR+campus+OR+freshers+OR+jobs)+India"
+            "&hl=en-IN&gl=IN&ceid=IN:en"
+        ),
+    },
+    {
         "category": "funding",
         "url": (
             "https://news.google.com/rss/search?"
@@ -113,6 +140,42 @@ NEGATIVE_OPPORTUNITY_PATTERN = re.compile(
     r"rice cake|mochi|recipe|restaurant|cricket|ipl\s+match|movie|box office|horoscope|weather)\b",
     re.I,
 )
+NON_HIRING_STORY_PATTERN = re.compile(
+    r"\b("
+    # Acquisitions, mergers, buyouts, exits
+    r"acquir(?:e|es|ed|ing)|acquisition|merg(?:e|es|ed|ing|er)|takes?\s+over|takeover|"
+    r"buys?\s+(?:out|(?:[a-z0-9-]+\s+){0,2}(?:startup|firm|company|stake))|bought\s+(?:out|by)|divest(?:s|ed|ing)?|spin[\s-]?off|"
+    # Biographies, profiles, personal journeys, obituaries
+    r"biography|bio\b|life\s+story|career\s+journey|net\s+worth|obituary|passes\s+away|passed\s+away|rip\b|"
+    r"who\s+is\b|meet\s+the\s+(?:founder|ceo|engineer|man|woman|leader)|"
+    r"inside\s+the\s+(?:life|rise|story)|from\s+intern\s+to\s+(?:ceo|vp|cto|director)|"
+    r"how\s+[a-z][a-z\s.'-]{1,28}\s+(?:became|rose|built|climbed|went\s+from)|"
+    r"(?:ex|former)[\s-](?:google|amazon|microsoft|meta|apple|nvidia|flipkart|tcs|infosys|wipro|uber|openai)\s+(?:engineer|exec|executive|employee|vp|manager|lead|staffer)|"
+    # Commentary / opinion pieces mentioning hiring trends rather than announcements
+    r"impact\s+on\s+hiring|jobs?\s+are\s+changing|not\s+disappearing|future\s+of\s+hiring|"
+    r"state\s+of\s+hiring|hiring\s+trends?|why\s+companies?\s+aren'?t\s+hiring|"
+    r"story\s+of\b|memoir|autobiography|profile\s*:"
+    r")\b",
+    re.I,
+)
+# Exclude single executive moves that aren't actual hiring/openings announcements
+EXEC_MOVE_ONLY_PATTERN = re.compile(
+    r"\b(appointed\s+as|names?\s+.{0,32}\s+as\s+(?:ceo|cfo|cto|coo|ciso|md|president|chairman|head|vp)|"
+    r"steps?\s+down|resigns?|quits?|retires?|leaves?\s+for|poaches?\s+.{0,24}\s+(?:ceo|cto|exec|vp|chief)|"
+    r"joins?\s+.{0,32}\s+as\s+(?:ceo|cfo|cto|coo|president|chairman|chief|md|partner))\b",
+    re.I,
+)
+ACTUAL_HIRING_PATTERN = re.compile(
+    r"\b(hiring|is\s+hiring|are\s+hiring|to\s+hire|plans?\s+to\s+hire|will\s+hire|eyes?\s+hiring|"
+    r"ramp\s+up\s+hiring|boosts?\s+hiring|expands?\s+hiring|resumes?\s+hiring|hiring\s+spree|hiring\s+drive|"
+    r"freshers?\s+(?:hiring|drive|jobs?|openings?|recruitment|onboarding)|hires?\s+\d|hired\s+\d|"
+    r"campus\s+(?:placement|placements|drive|hiring|recruitment)|off[\s-]?campus\s+(?:drive|hiring|recruitment)|"
+    r"job\s+openings?|new\s+openings?|vacancies|(?:opens?|launches?|announces?)\s+(?:\w+\s+){0,2}internships?|internships?\s+(?:open|program|drive|applications?|hiring|for)|"
+    r"recruiting\s+(?:drive|freshers|engineers|graduates|talent|\d)|recruitment\s+drive|"
+    r"walk[\s-]?in\s+(?:drive|interview)|graduate\s+(?:engineer\s+)?trainee|early\s+career\s+(?:hiring|program|roles?)|"
+    r"sde[\s-]*1\s+(?:hiring|openings?|roles?)|software\s+engineer(?:s)?\s+(?:roles?|openings?|hiring))\b",
+    re.I,
+)
 STOPWORDS = {
     "the", "a", "an", "to", "in", "of", "for", "and", "or", "on", "at", "by", "as",
     "is", "are", "with", "from", "its", "it", "this", "that", "who", "over", "after",
@@ -165,16 +228,14 @@ def _classify_category(title: str) -> Optional[str]:
             re.I,
         )
     )
-    has_strong_hiring = bool(
-        re.search(
-            r"\b(hiring|hires|to hire|ramp up hiring|freshers|campus placement|campus drive|job openings?|vacancies|internships?|recruiting|recruitment drive|sde\s*1|software engineers?\s+roles?|off-campus|walk-in)\b",
-            title,
-            re.I,
-        )
-    )
-    if has_strong_hiring:
+    is_non_hiring = bool(NON_HIRING_STORY_PATTERN.search(title))
+    has_actual_hiring = bool(ACTUAL_HIRING_PATTERN.search(title))
+    has_headcount_opening = bool(HEADCOUNT_PATTERN.search(title))
+    is_exec_move_only = bool(EXEC_MOVE_ONLY_PATTERN.search(title)) and not has_headcount_opening
+
+    if not is_non_hiring and not is_exec_move_only and (has_actual_hiring or (has_headcount_opening and re.search(r"\b(hire|hires|hiring|add|adds|adding|recruit|open|create|creates|onboard)\b", title, re.I))):
         return "hiring"
-    if has_strong_funding:
+    if has_strong_funding and not re.search(r"\b(acquir(?:e|es|ed|ing)|acquisition|takeover)\b", title, re.I):
         return "funding"
     return None
 

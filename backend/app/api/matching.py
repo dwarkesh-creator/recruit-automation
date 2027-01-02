@@ -97,12 +97,17 @@ def get_match_feed(
                     "company_logo": job.company_logo,
                     "title": job.title,
                     "description": job.description,
+                    "full_description": "\n\n".join(
+                        text for text in (job.description, job.requirements, job.responsibilities) if text
+                    ),
                     "location": job.location,
                     "work_type": job.work_type,
                     "package_min": job.package_min,
                     "package_max": job.package_max,
                     "job_type": job.job_type,
                     "required_skills": job.required_skills,
+                    "preferred_skills": job.preferred_skills or [],
+                    "experience_required": job.experience_required,
                     "application_url": job.application_url
                 }
             })
