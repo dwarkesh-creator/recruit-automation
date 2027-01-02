@@ -1,0 +1,8 @@
+[
+  { "category": "Big Tech", "companies": ["Google", "Microsoft", "Amazon", "Adobe", "Salesforce", "Oracle", "Cisco", "SAP"] },
+  { "category": "IT Services", "companies": ["TCS", "Infosys", "Wipro", "HCLTech", "Cognizant", "Accenture", "Capgemini", "Tech Mahindra"] },
+  { "category": "Indian Product/Startups", "companies": ["Flipkart", "Razorpay", "PhonePe", "Paytm", "Zomato", "Swiggy", "Meesho", "Zoho"] },
+  { "category": "Finance", "companies": ["JPMorgan Chase", "Goldman Sachs", "Morgan Stanley", "American Express"] },
+  { "category": "Consulting", "companies": ["Deloitte", "EY", "KPMG", "PwC", "ZS"] },
+  { "category": "Core/Electronics", "companies": ["Qualcomm", "Texas Instruments", "NVIDIA", "Intel", "Samsung", "Siemens", "L&T"] }
+]
