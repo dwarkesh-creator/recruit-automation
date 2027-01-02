@@ -31,6 +31,7 @@ from app.services.resume_structure import (
     extract_resume_text,
     parse_resume_structure,
     resume_structure_text,
+    run_gemini_with_retry_async,
     tailor_verified_structure,
     validate_resume_extraction,
     validate_structure_preservation,
@@ -174,14 +175,18 @@ async def analyze_resume_for_job(
     gemini_available = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     raw_text = ""
     parse_error = None
+    structured = None
     try:
         raw_text = extract_resume_text(raw_bytes, active["file_type"])
+        if not raw_text or len(raw_text.strip()) < 50:
+            raise ValueError("Could not extract meaningful text from resume. The file may be a scanned image or corrupted. Please upload a text-based PDF or DOCX file.")
         structured = parse_resume_structure(raw_bytes, active["file_type"])
+        if not structured or not structured.get("sections"):
+            raise ValueError("Could not identify resume sections. Please ensure your resume has clear section headers like 'Experience', 'Education', 'Skills', etc.")
         parse_status = "manual_review"
         if active["file_type"] == "pdf" and gemini_available and job.consent:
-            model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
             try:
-                structured = await asyncio.to_thread(extract_resume_structure_with_gemini, raw_bytes, model)
+                structured = await run_gemini_with_retry_async(extract_resume_structure_with_gemini, raw_bytes)
                 errors = validate_resume_extraction(structured, raw_text)
                 parse_status = "verified" if not errors else "manual_review"
                 if errors:
@@ -200,6 +205,20 @@ async def analyze_resume_for_job(
                 parse_status = "consent_required"
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Resume analysis failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to analyze resume: {str(exc)}"
+        ) from exc
+    
+    # Ensure we have a valid structured resume
+    if not structured or not isinstance(structured, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Resume structure extraction failed. Please upload a different format or contact support."
+        )
+    
     return {
         "base_resume": {key: active.get(key) for key in ("id", "file_name", "file_type", "size_bytes", "uploaded_at")},
         "original_text": resume_structure_text(structured),
