@@ -85,3 +85,7 @@ celerybeat.pid
 .coverage
 htmlcov/
 .pytest_cache/
+
+# Private local source resume template (the app uses backend/app/templates/resume.tex.j2)
+/template_refrence.tex
+/template_reference.tex
