@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { AppProvider, useApp } from './context/AppContext';
@@ -7,14 +8,18 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import Onboarding from './pages/Onboarding';
 import Profile from './pages/Profile';
-import SwipeFeed from './pages/SwipeFeed';
+import Jobs from './pages/Jobs';
+import Resume from './pages/Resume';
+import Dashboard from './pages/Dashboard';
 import Applications from './pages/Applications';
+import Board from './pages/Board';
+import ApplyPage from './pages/ApplyPage';
 import Layout from './components/Layout';
 
 function LoadingScreen() {
   return (
-    <div className="min-h-screen bg-[#0D0502] flex items-center justify-center">
-      <div className="h-7 w-7 rounded-full border-2 border-white/15 border-t-[#F95B1C] animate-spin" />
+    <div data-theme="light" className="workspace-shell flex min-h-screen items-center justify-center bg-[#F7F8F7]">
+      <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E3E7E5] border-t-[#0A6C55]" />
     </div>
   );
 }
@@ -46,9 +51,9 @@ function PageFade({ children }) {
 function AppRoutes() {
   const { isAuthenticated, onboardingCompleted, isDemoMode } = useApp();
   const location = useLocation();
-  const isWorkspaceRoute = ['/swipe', '/saved', '/profile'].includes(location.pathname);
+  const isWorkspaceRoute = ['/dashboard', '/jobs', '/swipe', '/saved', '/resume', '/profile', '/apply', '/applications', '/board'].includes(location.pathname);
   const routeKey = isWorkspaceRoute ? 'workspace' : location.pathname;
-  const authRedirect = !isDemoMode && !onboardingCompleted ? '/onboarding' : '/swipe';
+  const authRedirect = !isDemoMode && !onboardingCompleted ? '/onboarding' : '/jobs';
 
   return (
     <AnimatePresence mode="wait" initial={false}>
@@ -80,11 +85,15 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         >
-          <Route path="/swipe" element={<SwipeFeed />} />
-          <Route path="/saved" element={<Applications />} />
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/jobs" element={<Jobs />} />
+          <Route path="/swipe" element={<Navigate to="/jobs" replace />} />
+          <Route path="/applications" element={<Applications />} />
+          <Route path="/board" element={<Board />} />
+          <Route path="/saved" element={<Navigate to="/applications" replace />} />
+          <Route path="/resume" element={<Resume />} />
           <Route path="/profile" element={<Profile />} />
-          <Route path="/dashboard" element={<Navigate to="/swipe" replace />} />
-          <Route path="/applications" element={<Navigate to="/saved" replace />} />
+          <Route path="/apply" element={<ApplyPage />} />
         </Route>
 
         <Route path="*" element={<Navigate to={isAuthenticated ? authRedirect : '/'} replace />} />
@@ -93,27 +102,35 @@ function AppRoutes() {
   );
 }
 
+function AppShell() {
+  const location = useLocation();
+  const darkRoute = ['/', '/login', '/register'].includes(location.pathname);
+  useEffect(() => {
+    if (darkRoute) document.documentElement.removeAttribute('data-app-theme');
+    else document.documentElement.dataset.appTheme = 'light';
+  }, [darkRoute]);
+
+  return (
+    <>
+      <Toaster
+        position="bottom-right"
+        toastOptions={{
+          style: { background: 'var(--bg-surface)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', borderRadius: '12px', fontSize: '13px', padding: '10px 14px' },
+          success: { iconTheme: { primary: 'var(--text-secondary)', secondary: 'var(--bg-surface)' } },
+          error: { iconTheme: { primary: 'var(--text-secondary)', secondary: 'var(--bg-surface)' } },
+        }}
+      />
+      <AppRoutes />
+    </>
+  );
+}
+
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <AppProvider>
         <BrowserRouter>
-          <Toaster
-            position="bottom-right"
-            toastOptions={{
-              style: {
-                background: '#1E100A',
-                color: '#F8EFEA',
-                border: '1px solid rgba(255, 232, 214, 0.14)',
-                borderRadius: '12px',
-                fontSize: '13px',
-                padding: '10px 14px',
-              },
-              success: { iconTheme: { primary: '#F95B1C', secondary: '#180D08' } },
-              error: { iconTheme: { primary: '#FB7185', secondary: '#180D08' } },
-            }}
-          />
-          <AppRoutes />
+          <AppShell />
         </BrowserRouter>
       </AppProvider>
     </MotionConfig>

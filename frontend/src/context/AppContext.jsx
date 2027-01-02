@@ -15,6 +15,21 @@ const DEMO_MATCH_URL_BY_JOB_ID = Object.fromEntries(
   DEMO_MATCHES.map((m) => [String(m.job_id), m.job?.application_url || null])
 );
 
+export const APPLICATION_STATUSES = [
+  { value: 'saved', label: 'Saved' },
+  { value: 'applied', label: 'Applied' },
+  { value: 'shortlisted', label: 'Shortlisted' },
+  { value: 'interview', label: 'Interview' },
+  { value: 'offer', label: 'Offer' },
+  { value: 'rejected', label: 'Rejected' },
+];
+
+export function normalizeApplicationStatus(status) {
+  const value = String(status || '').trim().toLowerCase();
+  if (value === 'interview_scheduled') return 'interview';
+  return APPLICATION_STATUSES.some((item) => item.value === value) ? value : 'saved';
+}
+
 const EMPTY_REAL_PROFILE = {
   full_name: '',
   email: '',
@@ -59,7 +74,7 @@ function clearDemoStorage() {
 function normalizeDemoApps(apps) {
   return (Array.isArray(apps) ? apps : []).map((a) => ({
     ...a,
-    status: a.status === 'applied' || a.status === 'shortlisted' || a.status === 'interview_scheduled' ? 'applied' : 'saved',
+    status: normalizeApplicationStatus(a.status),
     source: a.source || 'curated',
     is_demo: a.is_demo ?? (a.source !== 'remotive' && a.source !== 'arbeitnow'),
     application_url: a.application_url || DEMO_MATCH_URL_BY_JOB_ID[String(a.job_id)] || null,
@@ -88,8 +103,10 @@ export function normalizeJobKey(job = {}) {
 export function AppProvider({ children }) {
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem('token')));
   const [isDemoMode, setIsDemoMode] = useState(() => localStorage.getItem('demo_mode') === 'true');
+  const [theme, setThemeState] = useState(() => localStorage.getItem('recruitos_theme') === 'dark' ? 'dark' : 'light');
   const [apiSettings, setApiSettingsState] = useState(() => loadApiSettings());
   const [authReady, setAuthReady] = useState(() => !localStorage.getItem('token') || localStorage.getItem('demo_mode') === 'true');
+  const [userDataError, setUserDataError] = useState('');
 
   // Demo keys (only used when isDemoMode === true)
   const demoKeys = {
@@ -123,6 +140,7 @@ export function AppProvider({ children }) {
   );
 
   const [rawLiveJobs, setRawLiveJobs] = useState([]);
+  const [liveJobCompanyStats, setLiveJobCompanyStats] = useState([]);
   const [liveJobsStatus, setLiveJobsStatus] = useState('idle'); // idle | loading | ready | error
   const [liveJobsError, setLiveJobsError] = useState('');
 
@@ -138,9 +156,12 @@ export function AppProvider({ children }) {
     const token = localStorage.getItem('token');
     const demo = localStorage.getItem('demo_mode') === 'true';
     if (!token || demo || token === 'demo-token') {
+      setUserDataError('');
       setAuthReady(true);
       return;
     }
+    setAuthReady(false);
+    setUserDataError('');
     try {
       const [profileRes, resumesRes, savedRes, swipesRes] = await Promise.all([
         candidateAPI.getProfile(),
@@ -150,7 +171,9 @@ export function AppProvider({ children }) {
       ]);
       setDemoProfileState({ ...EMPTY_REAL_PROFILE, ...(profileRes.data || {}) });
       setDemoResumesState(Array.isArray(resumesRes.data) ? resumesRes.data : []);
-      setDemoApplicationsState(Array.isArray(savedRes.data) ? savedRes.data : []);
+      setDemoApplicationsState(Array.isArray(savedRes.data)
+        ? savedRes.data.map((item) => ({ ...item, status: normalizeApplicationStatus(item.status) }))
+        : []);
 
       const swipesList = Array.isArray(swipesRes.data) ? swipesRes.data : [];
       setSwipedIdsState(swipesList.map((s) => String(s.external_id)));
@@ -165,6 +188,7 @@ export function AppProvider({ children }) {
         }))
       );
     } catch (err) {
+      setUserDataError(err.response?.data?.detail || 'Your account data could not be loaded. Try again.');
       if (err.response?.status === 401) {
         localStorage.removeItem('token');
         setIsAuthenticated(false);
@@ -246,6 +270,12 @@ export function AppProvider({ children }) {
     },
     [isDemoMode, demoKeys.profile]
   );
+
+  const setTheme = useCallback((nextTheme) => {
+    const cleanTheme = nextTheme === 'dark' ? 'dark' : 'light';
+    localStorage.setItem('recruitos_theme', cleanTheme);
+    setThemeState(cleanTheme);
+  }, []);
 
   // Save a job as "Interested" (never auto-applies, never auto-sends)
   const saveJob = useCallback(
@@ -351,28 +381,56 @@ export function AppProvider({ children }) {
   );
 
   const updateDemoApplicationStatus = useCallback(
-    (id, status) => {
-      const clean = status === 'applied' ? 'applied' : 'saved';
+    async (id, status) => {
+      const clean = normalizeApplicationStatus(status);
+      if (!isDemoMode) {
+        const numericId = Number(id);
+        if (!Number.isInteger(numericId)) throw new Error('This saved job has no persistent application ID.');
+        const response = await savedJobsAPI.updateStatus(numericId, clean);
+        setDemoApplicationsState((prev) => prev.map((item) => String(item.id) === String(id)
+          ? { ...item, ...response.data, status: normalizeApplicationStatus(response.data?.status || clean) }
+          : item));
+        return response.data;
+      }
+
+      const updatedAt = new Date().toISOString();
       setDemoApplicationsState((prev) => {
-        const next = prev.map((a) =>
-          String(a.id) === String(id)
-            ? {
-                ...a,
-                status: clean,
-                applied_at: clean === 'applied' ? a.applied_at || new Date().toISOString() : null,
-                portal_applied: clean === 'applied',
-              }
-            : a
-        );
-        if (isDemoMode) writeStorage(demoKeys.apps, next);
+        const next = prev.map((item) => String(item.id) === String(id)
+          ? {
+              ...item,
+              status: clean,
+              applied_at: clean === 'saved' ? null : item.applied_at || updatedAt,
+            }
+          : item);
+        writeStorage(demoKeys.apps, next);
         return next;
       });
-      if (!isDemoMode && typeof id === 'number') {
-        savedJobsAPI.updateStatus(id, clean).catch(() => {});
-      }
+      return true;
     },
     [isDemoMode, demoKeys.apps]
   );
+
+  const updateApplicationDates = useCallback(async (id, dates) => {
+    const cleanDates = {
+      deadline_at: dates.deadline_at || null,
+      oa_at: dates.oa_at || null,
+      interview_at: dates.interview_at || null,
+    };
+    if (!isDemoMode) {
+      const numericId = Number(id);
+      if (!Number.isInteger(numericId)) throw new Error('This saved job has no persistent application ID.');
+      const response = await savedJobsAPI.updateDates(numericId, cleanDates);
+      setDemoApplicationsState((prev) => prev.map((item) => String(item.id) === String(id) ? { ...item, ...response.data } : item));
+      return response.data;
+    }
+
+    setDemoApplicationsState((prev) => {
+      const next = prev.map((item) => String(item.id) === String(id) ? { ...item, ...cleanDates } : item);
+      writeStorage(demoKeys.apps, next);
+      return next;
+    });
+    return cleanDates;
+  }, [isDemoMode, demoKeys.apps]);
 
   const addDemoResume = useCallback(
     (resume) => {
@@ -506,17 +564,19 @@ export function AppProvider({ children }) {
     [isDemoMode, logout]
   );
 
-  const refreshLiveJobs = useCallback(async (skillsOverride) => {
+  const refreshLiveJobs = useCallback(async (skillsOverride, { forceRefresh = false } = {}) => {
     setLiveJobsStatus('loading');
     setLiveJobsError('');
     try {
       const skills = skillsOverride ?? demoProfile.technical_skills ?? [];
-      const fetched = await fetchCombinedLiveJobs(skills);
+      const fetched = await fetchCombinedLiveJobs(skills, { refresh: forceRefresh });
       setRawLiveJobs(fetched);
+      setLiveJobCompanyStats(Array.isArray(fetched.companyStats) ? fetched.companyStats : []);
       setLiveJobsStatus('ready');
       return fetched;
     } catch (err) {
       setLiveJobsError(err?.message || 'Unable to load live jobs right now.');
+      setLiveJobCompanyStats([]);
       setLiveJobsStatus('error');
       return [];
     }
@@ -527,6 +587,11 @@ export function AppProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    const refreshTimer = window.setInterval(() => refreshLiveJobs(), 3 * 60 * 60 * 1000);
+    return () => window.clearInterval(refreshTimer);
+  }, [refreshLiveJobs]);
+
   const onboardingCompleted = isDemoMode ? true : Boolean(demoProfile?.onboarding_completed);
 
   return (
@@ -535,7 +600,10 @@ export function AppProvider({ children }) {
         isAuthenticated,
         setIsAuthenticated,
         authReady,
+        userDataError,
         isDemoMode,
+        theme,
+        setTheme,
         onboardingCompleted,
         enterDemoMode,
         loginWithToken,
@@ -551,6 +619,7 @@ export function AppProvider({ children }) {
         addDemoApplication,
         removeSavedJob,
         updateDemoApplicationStatus,
+        updateApplicationDates,
         demoResumes,
         addDemoResume,
         removeResume,
@@ -564,6 +633,7 @@ export function AppProvider({ children }) {
         liveJobs,
         liveJobsStatus,
         liveJobsError,
+        liveJobCompanyStats,
         refreshLiveJobs,
       }}
     >
