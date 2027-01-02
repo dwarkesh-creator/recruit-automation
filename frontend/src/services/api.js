@@ -53,6 +53,7 @@ export const candidateAPI = {
     formData.append('file', file);
     return api.post('/candidates/resume/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
     });
   },
   getResumes: () => api.get('/candidates/resume'),
@@ -60,6 +61,20 @@ export const candidateAPI = {
   downloadResume: (resumeId) =>
     api.get(`/candidates/resume/${resumeId}/download`, { responseType: 'blob' }),
   tailorResume: (jobPayload) => api.post('/candidates/resume/tailor', jobPayload),
+  getBaseResume: () => api.get('/candidates/resume/base'),
+  uploadBaseResume: (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post('/candidates/resume/base', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    });
+  },
+  analyzeResumeForJob: (jobPayload) => api.post('/candidates/resume/tailor/analyze', jobPayload, { timeout: 90000 }),
+  // Backend may make two bounded Gemini attempts (30s each) before returning the local fallback.
+  generateTailoredResume: (payload) => api.post('/candidates/resume/tailor/generate', payload, { timeout: 90000 }),
+  acceptTailoredResume: (payload) => api.post('/candidates/resume/tailor/accept', payload, { timeout: 240000 }),
+  exportTailoredDocx: (payload) => api.post('/candidates/resume/tailor/export/docx', payload, { responseType: 'blob' }),
   deleteAllData: () => api.delete('/account/data'),
 };
 
@@ -68,11 +83,23 @@ export const savedJobsAPI = {
   list: () => api.get('/saved-jobs'),
   save: (payload) => api.post('/saved-jobs', payload),
   updateStatus: (id, status) => api.patch(`/saved-jobs/${id}`, { status }),
+  updateDates: (id, dates) => api.patch(`/saved-jobs/${id}/dates`, dates),
   remove: (id) => api.delete(`/saved-jobs/${id}`),
   removeByKey: (jobKey) => api.delete(`/saved-jobs/by-key/${encodeURIComponent(jobKey)}`),
   listSwipes: () => api.get('/swipes'),
   recordSwipe: (payload) => api.post('/swipes', payload),
   undoSwipe: (jobKey) => api.delete(`/swipes/by-key/${encodeURIComponent(jobKey)}`),
+  findRecruiterContact: (payload) => api.post('/recruiter-contacts/find', payload, { timeout: 45000 }),
+  confirmRecruiterContact: (payload) => api.post('/recruiter-contacts/confirm', payload),
+};
+
+export const emailAPI = {
+  connectGmail: () => api.post('/gmail/connect'),
+  gmailStatus: () => api.get('/gmail/status'),
+  disconnectGmail: () => api.delete('/gmail/connection'),
+  getDraft: (jobKey) => api.get('/email-drafts', { params: { job_key: jobKey } }),
+  saveDraft: (payload) => api.put('/email-drafts', payload),
+  send: (payload) => api.post('/email-drafts/send', payload, { timeout: 30000 }),
 };
 
 // Legacy stubs retained for compatibility with any existing imports
