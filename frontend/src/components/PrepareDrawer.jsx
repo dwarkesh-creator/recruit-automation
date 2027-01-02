@@ -6,15 +6,23 @@ import {
   Check,
   Mail,
   Linkedin,
-  FileText,
   Upload,
   Download,
-  ShieldCheck,
   UserX,
 } from 'lucide-react';
 import { candidateAPI, emailAPI, savedJobsAPI } from '../services/api';
-import { useApp } from '../context/AppContext';
+import { useApp, normalizeJobKey } from '../context/AppContext';
 import CompanyAvatar from './shared/CompanyAvatar';
+import SideDrawer from './shared/SideDrawer';
+import FormattedResumePreview from './shared/FormattedResumePreview';
+import Button from './ui/Button';
+import {
+  GEMINI_CONSENT_TEXT,
+  getGeminiConsent,
+  setGeminiConsentStorage,
+} from '../lib/geminiConsent';
+import { Input, Textarea } from './ui/Input';
+import Select from './ui/Select';
 import {
   buildOutreachDrafts,
   buildLocalTailoredResume,
@@ -34,10 +42,10 @@ function CopyBtn({ text, label = 'Copy' }) {
     }
   };
   return (
-    <button type="button" onClick={handleCopy} className="btn-secondary py-1.5 px-3 text-xs shrink-0">
-      {copied ? <Check className="h-3.5 w-3.5 theme-text-secondary" /> : <Copy className="h-3.5 w-3.5" />}
+    <Button type="button" variant="outline" size="sm" onClick={handleCopy} className="shrink-0">
+      {copied ? <Check className="size-3.5 text-[#0A6C55]" /> : <Copy className="size-3.5" />}
       {copied ? 'Copied' : label}
-    </button>
+    </Button>
   );
 }
 
@@ -46,114 +54,295 @@ function readableSectionTitle(title) {
   return value ? value[0].toLocaleUpperCase() + value.slice(1) : 'Section';
 }
 
+function normalizeCompareText(value = '') {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function extractStructureChanges(original, tailored) {
+  if (!original || !tailored) return [];
+  const beforeSections = new Map(
+    (original.sections || []).map((section) => [section.title, section.items || []])
+  );
+  const changes = [];
+  for (const section of tailored.sections || []) {
+    const oldItems = beforeSections.get(section.title) || [];
+    const newItems = section.items || [];
+    for (let idx = 0; idx < newItems.length; idx += 1) {
+      const oldItem = oldItems[idx];
+      const newItem = newItems[idx];
+      if (!oldItem || !newItem) continue;
+      if (oldItem.kind === 'row') {
+        const beforeText = `${oldItem.left}: ${oldItem.right}`;
+        const afterText = `${newItem.left}: ${newItem.right}`;
+        if (normalizeCompareText(oldItem.right) !== normalizeCompareText(newItem.right)) {
+          changes.push({
+            id: `${section.title}:${idx}`,
+            sectionTitle: section.title,
+            itemIndex: idx,
+            before: beforeText,
+            after: afterText,
+          });
+        }
+      } else if (normalizeCompareText(oldItem.text) !== normalizeCompareText(newItem.text)) {
+        changes.push({
+          id: `${section.title}:${idx}`,
+          sectionTitle: section.title,
+          itemIndex: idx,
+          before: oldItem.text || '',
+          after: newItem.text || '',
+        });
+      }
+    }
+  }
+  return changes;
+}
+
+function mergeAcceptedStructure(original, tailored, decisions = {}) {
+  if (!original || !tailored) return original || tailored || null;
+  const oldSections = new Map(
+    (original.sections || []).map((section) => [section.title, section.items || []])
+  );
+  return {
+    ...original,
+    sections: (tailored.sections || []).map((section) => {
+      const oldItems = oldSections.get(section.title) || [];
+      return {
+        ...section,
+        items: (section.items || []).map((newItem, idx) => {
+          const id = `${section.title}:${idx}`;
+          if (decisions[id] === 'reject' && oldItems[idx]) {
+            return oldItems[idx];
+          }
+          return newItem;
+        }),
+      };
+    }),
+  };
+}
+
+function computeResumeDiffLines(originalText = '', nextText = '') {
+  const originalLines = new Set(
+    String(originalText || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+  );
+  return String(nextText || '')
+    .split(/\r?\n/)
+    .map((text, index) => {
+      const trimmed = text.trim();
+      const changed = Boolean(trimmed) && !originalLines.has(trimmed);
+      return { id: `${index}-${trimmed.slice(0, 12)}`, text, changed };
+    });
+}
+
 function ReadableResumeEditor({ structure, onChange }) {
-  if (!structure) return <p className="text-sm theme-text-secondary">The local extraction is unavailable. Replace the resume and try again.</p>;
+  if (!structure) {
+    return (
+      <p className="text-[14px] text-[#5B6662]">
+        No extracted details available.
+      </p>
+    );
+  }
 
   const update = (change) => onChange((current) => ({ ...current, ...change }));
-  const updateContact = (index, value) => onChange((current) => ({
-    ...current,
-    contact_details: (current.contact_details || []).map((contact, contactIndex) => contactIndex === index ? value : contact),
-  }));
-  const updateLine = (sectionIndex, itemIndex, patch) => onChange((current) => {
-    const sections = [...(current.sections || [])];
-    const section = { ...sections[sectionIndex], items: [...sections[sectionIndex].items] };
-    section.items[itemIndex] = { ...section.items[itemIndex], ...patch };
-    sections[sectionIndex] = section;
-    return { ...current, sections };
-  });
-  const addLine = (sectionIndex) => onChange((current) => {
-    const sections = [...(current.sections || [])];
-    sections[sectionIndex] = {
-      ...sections[sectionIndex],
-      items: [...(sections[sectionIndex].items || []), { kind: 'text', text: '', left: '', right: '', spans: [] }],
-    };
-    return { ...current, sections };
-  });
+  const updateContact = (index, value) =>
+    onChange((current) => ({
+      ...current,
+      contact_details: (current.contact_details || []).map((contact, contactIndex) =>
+        contactIndex === index ? value : contact
+      ),
+    }));
+  const updateLine = (sectionIndex, itemIndex, patch) =>
+    onChange((current) => {
+      const sections = [...(current.sections || [])];
+      const section = { ...sections[sectionIndex], items: [...sections[sectionIndex].items] };
+      section.items[itemIndex] = { ...section.items[itemIndex], ...patch };
+      sections[sectionIndex] = section;
+      return { ...current, sections };
+    });
+  const addLine = (sectionIndex) =>
+    onChange((current) => {
+      const sections = [...(current.sections || [])];
+      sections[sectionIndex] = {
+        ...sections[sectionIndex],
+        items: [
+          ...(sections[sectionIndex].items || []),
+          { kind: 'text', text: '', left: '', right: '', spans: [] },
+        ],
+      };
+      return { ...current, sections };
+    });
 
   return (
-    <div className="space-y-7">
-      <section className="space-y-3 border-b border-line pb-5">
-        <div>
-          <label htmlFor="resume-verified-name" className="label-clean">Name</label>
-          <input id="resume-verified-name" className="input-clean text-base font-semibold" value={structure.name || ''} onChange={(event) => update({ name: event.target.value })} />
-        </div>
-        {(structure.contact_details || []).map((contact, index) => (
-          <div key={`contact-${index}`}>
-            <label htmlFor={`resume-contact-${index}`} className="label-clean">Contact details</label>
-            <input id={`resume-contact-${index}`} className="input-clean" value={contact} onChange={(event) => updateContact(index, event.target.value)} />
+    <div className="flex flex-col gap-2.5">
+      <details className="rounded-[10px] border border-[#E3E7E5] bg-white">
+        <summary className="cursor-pointer select-none px-4 py-3 text-[15px] font-semibold text-[#16201D]">
+          Contact details
+        </summary>
+        <div className="flex flex-col gap-3 border-t border-[#E3E7E5] px-4 py-3.5">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="resume-verified-name" className="text-[13px] font-medium text-[#5B6662]">
+              Name
+            </label>
+            <Input
+              id="resume-verified-name"
+              className="font-semibold"
+              value={structure.name || ''}
+              onChange={(event) => update({ name: event.target.value })}
+            />
           </div>
-        ))}
-        {structure.headline !== undefined && (
-          <div>
-            <label htmlFor="resume-verified-headline" className="label-clean">Headline</label>
-            <input id="resume-verified-headline" className="input-clean" value={structure.headline || ''} onChange={(event) => update({ headline: event.target.value })} />
-          </div>
-        )}
-      </section>
-
-      {(structure.sections || []).map((section, sectionIndex) => (
-        <section key={`${section.title}-${sectionIndex}`} className="space-y-3 border-b border-line pb-5 last:border-0">
-          <h3 className="font-display text-lg font-semibold theme-text-primary">{readableSectionTitle(section.title)}</h3>
-          {(section.items || []).map((item, itemIndex) => (
-            <div key={`${section.title}-${itemIndex}`} className="grid gap-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-start">
-              {item.kind === 'bullet' && <span aria-hidden="true" className="pt-2 theme-text-secondary">•</span>}
-              {item.kind === 'row' ? (
-                <div className="grid min-w-0 gap-2 sm:col-span-1 sm:grid-cols-2">
-                  <input
-                    aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1} left`}
-                    className="input-clean"
-                    value={item.left || ''}
-                    onChange={(event) => {
-                      const left = event.target.value;
-                      const separator = section.title === 'TECHNICAL SKILLS' ? ': ' : ' | ';
-                      updateLine(sectionIndex, itemIndex, { left, text: `${left}${separator}${item.right || ''}`, spans: [] });
-                    }}
-                  />
-                  <input
-                    aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1} right`}
-                    className="input-clean"
-                    value={item.right || ''}
-                    onChange={(event) => {
-                      const right = event.target.value;
-                      const separator = section.title === 'TECHNICAL SKILLS' ? ': ' : ' | ';
-                      updateLine(sectionIndex, itemIndex, { right, text: `${item.left || ''}${separator}${right}`, spans: [] });
-                    }}
-                  />
-                </div>
-              ) : (
-                <textarea
-                  aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1}`}
-                  rows={item.kind === 'bullet' ? 2 : 1}
-                  className="input-clean min-w-0 resize-y leading-relaxed"
-                  value={item.text || ''}
-                  onChange={(event) => updateLine(sectionIndex, itemIndex, { text: event.target.value, spans: [] })}
-                />
-              )}
+          {(structure.contact_details || []).map((contact, index) => (
+            <div key={`contact-${index}`} className="flex flex-col gap-1">
+              <label
+                htmlFor={`resume-contact-${index}`}
+                className="text-[13px] font-medium text-[#5B6662]"
+              >
+                Contact {index + 1}
+              </label>
+              <Input
+                id={`resume-contact-${index}`}
+                value={contact}
+                onChange={(event) => updateContact(index, event.target.value)}
+              />
             </div>
           ))}
-          {!(section.items || []).length && (
-            <div className="flex flex-wrap items-center gap-3 text-sm theme-text-secondary">
-              <span>No lines were extracted for this section.</span>
-              <button type="button" onClick={() => addLine(sectionIndex)} className="theme-text-secondary theme-text-hover">Add a line</button>
+          {structure.headline !== undefined && (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="resume-verified-headline"
+                className="text-[13px] font-medium text-[#5B6662]"
+              >
+                Headline
+              </label>
+              <Input
+                id="resume-verified-headline"
+                value={structure.headline || ''}
+                onChange={(event) => update({ headline: event.target.value })}
+              />
             </div>
           )}
-        </section>
+        </div>
+      </details>
+
+      {(structure.sections || []).map((section, sectionIndex) => (
+        <details
+          key={`${section.title}-${sectionIndex}`}
+          className="rounded-[10px] border border-[#E3E7E5] bg-white"
+        >
+          <summary className="cursor-pointer select-none px-4 py-3 text-[15px] font-semibold text-[#16201D]">
+            {readableSectionTitle(section.title)}
+          </summary>
+          <div className="flex flex-col gap-3 border-t border-[#E3E7E5] px-4 py-3.5">
+            {(section.items || []).map((item, itemIndex) => (
+              <div
+                key={`${section.title}-${itemIndex}`}
+                className="grid gap-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-start"
+              >
+                {item.kind === 'bullet' && (
+                  <span aria-hidden="true" className="pt-2 text-[#5B6662]">
+                    •
+                  </span>
+                )}
+                {item.kind === 'row' ? (
+                  <div className="grid min-w-0 gap-2 sm:col-span-2 sm:grid-cols-2">
+                    <Input
+                      aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1} left`}
+                      value={item.left || ''}
+                      onChange={(event) => {
+                        const left = event.target.value;
+                        const separator = section.title === 'TECHNICAL SKILLS' ? ': ' : ' | ';
+                        updateLine(sectionIndex, itemIndex, {
+                          left,
+                          text: `${left}${separator}${item.right || ''}`,
+                          spans: [],
+                        });
+                      }}
+                    />
+                    <Input
+                      aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1} right`}
+                      value={item.right || ''}
+                      onChange={(event) => {
+                        const right = event.target.value;
+                        const separator = section.title === 'TECHNICAL SKILLS' ? ': ' : ' | ';
+                        updateLine(sectionIndex, itemIndex, {
+                          right,
+                          text: `${item.left || ''}${separator}${right}`,
+                          spans: [],
+                        });
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <Textarea
+                    aria-label={`${readableSectionTitle(section.title)} line ${itemIndex + 1}`}
+                    rows={item.kind === 'bullet' ? 2 : 1}
+                    className="min-h-0 resize-y leading-[1.55] sm:col-span-1"
+                    value={item.text || ''}
+                    onChange={(event) =>
+                      updateLine(sectionIndex, itemIndex, { text: event.target.value, spans: [] })
+                    }
+                  />
+                )}
+              </div>
+            ))}
+            {!(section.items || []).length && (
+              <div className="flex flex-wrap items-center gap-3 text-[14px] text-[#5B6662]">
+                <span>Empty section.</span>
+                <button
+                  type="button"
+                  onClick={() => addLine(sectionIndex)}
+                  className="font-medium text-[#0A6C55] hover:underline"
+                >
+                  Add a line
+                </button>
+              </div>
+            )}
+          </div>
+        </details>
       ))}
     </div>
   );
 }
 
-export default function PrepareDrawer({ onClose, jobData, isApplied = false, onMarkApplied }) {
+/**
+ * Reusable application preparation workflow used standalone on `/apply`
+ * and embedded inside `Applications.jsx` tabs (`embeddedTab="resume" | "email" | "linkedin"`).
+ */
+export default function PrepareDrawer({
+  onClose,
+  jobData,
+  job: jobProp,
+  savedItem = null,
+  isApplied = false,
+  onMarkApplied,
+  embeddedTab = null, // 'resume' | 'email' | 'linkedin' | null
+  hideHeader = false,
+  hideStepper = false,
+  initialStep = 'resume', // 'resume' | 'outreach' | 'apply'
+  initialOutreachTab = 'email', // 'email' | 'linkedin'
+}) {
   const { isDemoMode, demoProfile, demoResumes } = useApp();
-  const [activeStep, setActiveStep] = useState('resume');
-  const [outreachTab, setOutreachTab] = useState('email');
+  const [activeStep, setActiveStep] = useState(
+    ['resume', 'outreach', 'apply'].includes(initialStep) ? initialStep : 'resume'
+  );
+  const [outreachTab, setOutreachTab] = useState(
+    ['email', 'linkedin'].includes(initialOutreachTab) ? initialOutreachTab : 'email'
+  );
+  const [liDraftMessage, setLiDraftMessage] = useState('');
+  const [detailsDrawerOpen, setDetailsDrawerOpen] = useState(false);
+  const [changeDecisions, setChangeDecisions] = useState({});
   const [loading, setLoading] = useState(false);
   const [tailorResult, setTailorResult] = useState(null);
   const [tailorAnalysis, setTailorAnalysis] = useState(null);
   const [baseResume, setBaseResume] = useState(null);
   const [baseUploading, setBaseUploading] = useState(false);
   const [baseUploadError, setBaseUploadError] = useState('');
-  const [geminiConsent, setGeminiConsent] = useState(false);
+  const [geminiConsent, setGeminiConsent] = useState(() => getGeminiConsent());
+  const [tailorFailed, setTailorFailed] = useState(false);
   const [confirmedKeywords, setConfirmedKeywords] = useState([]);
   const [tailoredResult, setTailoredResult] = useState(null);
   const [tailoredText, setTailoredText] = useState('');
@@ -189,35 +378,53 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
   const [liShort, setLiShort] = useState('');
   const [liMessage, setLiMessage] = useState('');
 
-  const job = jobData || {};
-  const jobKey = job.application_url || `${job.company_name || 'company'}:${job.id || job.job_id || job.title || 'job'}`;
-  const pdfResumes = (availableResumes || []).filter((resume) => String(resume.file_type || '').toLowerCase() === 'pdf');
+  const job = jobProp || jobData || {};
+  const jobKey = savedItem?.job_key || normalizeJobKey(job);
+  const pdfResumes = (availableResumes || []).filter(
+    (resume) => String(resume.file_type || '').toLowerCase() === 'pdf'
+  );
   const selectedResume = pdfResumes.find((resume) => String(resume.id) === String(selectedResumeId));
   const postContact =
     job.recruiter_contact ||
+    savedItem?.recruiter_contact ||
     extractRecruiterContactFromPost(job.full_description || job.description || '', job.recruiter_email);
   const apolloSearchHref = String(job.company_name || '').trim()
     ? `https://app.apollo.io/#/people?qKeywords=${encodeURIComponent(String(job.company_name).trim())}`
     : null;
 
+  // Keep local resume list synced without resetting active tab or tailored state
+  useEffect(() => {
+    if (isDemoMode) {
+      setAvailableResumes(demoResumes || []);
+    }
+  }, [demoResumes, isDemoMode]);
+
+  // Reset workflow state strictly when switching to a different job or auth mode
   useEffect(() => {
     if (!job.title) return;
-    setActiveStep('resume');
-    setOutreachTab('email');
+    setActiveStep(['resume', 'outreach', 'apply'].includes(initialStep) ? initialStep : 'resume');
+    setOutreachTab(['email', 'linkedin'].includes(initialOutreachTab) ? initialOutreachTab : 'email');
+    setLiDraftMessage('');
     setTailoredResult(null);
     setTailoredText('');
+    setChangeDecisions({});
     setVerifiedStructure(null);
     setTailorAnalysis(null);
-    setGeminiConsent(false);
+    setGeminiConsent(getGeminiConsent());
+    setTailorFailed(false);
     setConfirmedKeywords([]);
     setTailoringError('');
     setAcceptedResume(null);
     setBaseUploadError('');
+    setContactItems(null);
+    setContactError('');
 
     const baseDrafts = buildOutreachDrafts(demoProfile, job);
     setEmailSubject(baseDrafts.email_subject);
     setEmailBody(baseDrafts.email_body);
-    setEmailRecipient(job.recruiter_contact?.email || job.recruiter_email || '');
+    setEmailRecipient(
+      postContact?.email || job.recruiter_contact?.email || job.recruiter_email || ''
+    );
     draftOverrideRef.current = false;
     setSelectedResumeId('');
     setSendStatus(null);
@@ -225,6 +432,18 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     setEmailSendError('');
     setLiShort(baseDrafts.linkedin_short);
     setLiMessage(baseDrafts.linkedin_message);
+
+    try {
+      const savedLi = JSON.parse(
+        localStorage.getItem(`recruitos_linkedin_draft_${encodeURIComponent(jobKey)}`) || 'null'
+      );
+      if (savedLi) {
+        if (typeof savedLi.linkedin_short === 'string') setLiShort(savedLi.linkedin_short);
+        if (typeof savedLi.linkedin_message === 'string') setLiMessage(savedLi.linkedin_message);
+      }
+    } catch {
+      // Ignore invalid local LinkedIn draft.
+    }
 
     if (isDemoMode) {
       const local = buildLocalTailoredResume(demoProfile, demoResumes[0] || null, job);
@@ -258,21 +477,40 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
         setBaseResume(base);
         setAvailableResumes(Array.isArray(resumeResponse.data) ? resumeResponse.data : []);
         if (!base) {
-          setTailorResult({ has_resume: false, message: 'Upload a base resume to tailor it for this job.' });
+          setTailorResult({
+            has_resume: false,
+            message: 'Upload a base resume to tailor it for this job.',
+          });
         } else {
           const analyzed = await candidateAPI.analyzeResumeForJob(jobPayload);
           if (cancelled) return;
           setTailorAnalysis(analyzed.data);
           setVerifiedStructure(analyzed.data?.structured_resume || null);
           setStructureStatus(analyzed.data?.structure_status || 'manual_review');
-          setTailoringError(analyzed.data?.parse_error || (analyzed.data?.structure_errors?.length ? analyzed.data.structure_errors.join(' ') : ''));
+          setTailoringError(
+            analyzed.data?.parse_error ||
+              (analyzed.data?.structure_errors?.length
+                ? analyzed.data.structure_errors.join(' ')
+                : '')
+          );
           setTailorResult({ has_resume: true, plain_text: analyzed.data?.original_text || '' });
         }
-      } catch {
+      } catch (err) {
         if (!cancelled) {
+          const errorDetail = err?.response?.data?.detail || '';
+          let message = 'Upload a PDF or DOCX base resume to tailor it for this job.';
+          
+          if (errorDetail.includes('No readable text') || errorDetail.includes('could not extract')) {
+            message = 'Could not extract text from your resume. Make sure it has selectable text (not a scanned image). Try uploading a different format.';
+          } else if (errorDetail.includes('5 MB')) {
+            message = 'Resume must be 5 MB or smaller. Please upload a smaller file.';
+          } else if (errorDetail) {
+            message = errorDetail;
+          }
+          
           setTailorResult({
             has_resume: false,
-            message: 'Upload a DOCX or text-based PDF base resume (5 MB max) to tailor it for this job.',
+            message: message,
           });
         }
       } finally {
@@ -284,12 +522,11 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job.application_url, job.title, isDemoMode, demoResumes.length]);
+  }, [jobKey, job.title, isDemoMode]);
 
   useEffect(() => {
     if (!job.title) return undefined;
     let cancelled = false;
-    setGeminiConsent(false);
     setGmailStatusLoading(true);
     setDraftMessage('');
     if (isDemoMode) {
@@ -326,15 +563,12 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
         }
         const status = draftRes.data?.send_status;
         setSendStatus(status || null);
-        if (status?.status === 'sent') setSendStatus(status);
       })
       .catch(() => {
         if (!cancelled) setDraftMessage('Could not load saved email settings.');
       })
       .finally(() => {
-        if (!cancelled) {
-          setGmailStatusLoading(false);
-        }
+        if (!cancelled) setGmailStatusLoading(false);
       });
     return () => {
       cancelled = true;
@@ -350,7 +584,8 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     let objectUrl = '';
     let cancelled = false;
     setResumePreviewError('');
-    candidateAPI.downloadResume(Number(selectedResumeId))
+    candidateAPI
+      .downloadResume(Number(selectedResumeId))
       .then((response) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(response.data);
@@ -399,7 +634,10 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
       setTailorAnalysis(analysis.data);
       setVerifiedStructure(analysis.data?.structured_resume || null);
       setStructureStatus(analysis.data?.structure_status || 'manual_review');
-      setTailoringError(analysis.data?.parse_error || (analysis.data?.structure_errors?.length ? analysis.data.structure_errors.join(' ') : ''));
+      setTailoringError(
+        analysis.data?.parse_error ||
+          (analysis.data?.structure_errors?.length ? analysis.data.structure_errors.join(' ') : '')
+      );
       setTailorResult({ has_resume: true, plain_text: analysis.data?.original_text || '' });
       setConfirmedKeywords([]);
       toast.success('Base resume uploaded and parsed');
@@ -410,30 +648,97 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     }
   };
 
-  const generateResume = async () => {
-    if (!verifiedStructure || !Array.isArray(verifiedStructure.sections)) {
-      setTailoringError('Review the extracted resume sections before generating.');
-      return;
-    }
+  const handleTailorResume = async () => {
     setTailoringBusy(true);
     setTailoringError('');
+    setTailorFailed(false);
     setTailoredResult(null);
     setAcceptedResume(null);
+
+    const consentAllowed = geminiConsent || getGeminiConsent();
+    let activeStructure = verifiedStructure;
+
     try {
+      // Run PDF verification silently when consent is granted and structure isn't verified yet
+      if (
+        tailorAnalysis?.gemini_available &&
+        consentAllowed &&
+        structureStatus !== 'verified'
+      ) {
+        try {
+          const verifiedRes = await candidateAPI.analyzeResumeForJob({
+            ...getTailoringJobPayload(),
+            consent: true,
+          });
+          const data = verifiedRes.data || {};
+          setTailorAnalysis(data);
+          if (data.structured_resume) {
+            activeStructure = data.structured_resume;
+            setVerifiedStructure(data.structured_resume);
+          }
+          setStructureStatus(data.structure_status || 'manual_review');
+        } catch {
+          // Silently fall back to existing local extraction without interrupting the user.
+        }
+      }
+
+      if (!activeStructure || !Array.isArray(activeStructure.sections)) {
+        setTailorFailed(true);
+        const errorMsg = tailorAnalysis?.parse_error || tailorAnalysis?.structure_errors?.join(' ') || '';
+        if (errorMsg) {
+          setTailoringError(`Resume extraction failed: ${errorMsg}`);
+        } else {
+          setTailoringError("Could not extract resume structure. Make sure your PDF has selectable text (not a scanned image) and try uploading it again.");
+        }
+        return;
+      }
+
       const response = await candidateAPI.generateTailoredResume({
         ...getTailoringJobPayload(),
         confirmed_keywords: confirmedKeywords,
-        consent: geminiConsent,
-        verified_structure: verifiedStructure,
+        consent: consentAllowed,
+        verified_structure: activeStructure,
       });
-      setTailoredResult(response.data);
-      setTailoredText(response.data?.tailored_text || '');
-    } catch (error) {
-      const detail = error.response?.data?.detail;
-      const message = error.code === 'ECONNABORTED'
-        ? 'Gemini is taking longer than expected. Try again; your base resume is unchanged.'
-        : detail || error.message || 'Request failed.';
-      setTailoringError(`${message} Your base resume is unchanged.`);
+      const result = response.data || {};
+      if (result.gemini_failed || !result.tailored_structure) {
+        setTailoredResult(null);
+        setTailoredText('');
+        setChangeDecisions({});
+        setTailorFailed(true);
+        const geminiError = result.gemini_error || '';
+        if (geminiError.includes('rate limit') || geminiError.includes('429')) {
+          setTailoringError("Gemini API rate limit reached. Please try again in a minute.");
+        } else if (geminiError) {
+          setTailoringError(`Tailoring failed: ${geminiError}`);
+        } else {
+          setTailoringError("Could not generate tailored resume. Please try again.");
+        }
+        return;
+      }
+      setTailoredResult(result);
+      setTailoredText(result.tailored_text || '');
+      const initialDecisions = {};
+      for (const ch of extractStructureChanges(result.original_structure, result.tailored_structure)) {
+        initialDecisions[ch.id] = 'accept';
+      }
+      setChangeDecisions(initialDecisions);
+    } catch (err) {
+      setTailoredResult(null);
+      setTailoredText('');
+      setChangeDecisions({});
+      setTailorFailed(true);
+      const errorDetail = err?.response?.data?.detail || '';
+      if (errorDetail.includes('Upload a base resume')) {
+        setTailoringError("Please upload a PDF or DOCX resume first in the Resume page.");
+      } else if (errorDetail.includes('No readable text')) {
+        setTailoringError("Could not extract text from your resume. Make sure it's not a scanned image and has selectable text.");
+      } else if (errorDetail.includes('rate limit') || err?.response?.status === 429) {
+        setTailoringError("API rate limit reached. Please try again in a minute.");
+      } else if (errorDetail) {
+        setTailoringError(errorDetail);
+      } else {
+        setTailoringError("Could not tailor resume. Please check your internet connection and try again.");
+      }
     } finally {
       setTailoringBusy(false);
     }
@@ -443,44 +748,69 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     setVerificationBusy(true);
     setTailoringError('');
     try {
-      const response = await candidateAPI.analyzeResumeForJob({ ...getTailoringJobPayload(), consent: true });
+      const response = await candidateAPI.analyzeResumeForJob({
+        ...getTailoringJobPayload(),
+        consent: true,
+      });
       const result = response.data || {};
       setTailorAnalysis(result);
       setVerifiedStructure(result.structured_resume || null);
       setStructureStatus(result.structure_status || 'manual_review');
-      const validationMessage = result.parse_error || (result.structure_errors?.length ? result.structure_errors.join(' ') : '');
-      setTailoringError(validationMessage ? `${validationMessage} Review the local extracted sections below, or retry verification.` : '');
-      if (result.structure_status === 'verified') toast.success('PDF structure verified. Review it before tailoring.');
+      const validationMessage =
+        result.parse_error ||
+        (result.structure_errors?.length ? result.structure_errors.join(' ') : '');
+      setTailoringError(
+        validationMessage
+          ? `${validationMessage} Review the local extracted sections below, or retry verification.`
+          : ''
+      );
+      if (result.structure_status === 'verified') {
+        toast.success('PDF structure verified. Review it before tailoring.');
+      }
     } catch (error) {
       setStructureStatus('manual_review');
       const timedOut = error.code === 'ECONNABORTED' || error.response?.status === 504;
-      setTailoringError(timedOut
-        ? 'PDF verification timed out. Your local extraction is available below; retry verification when ready.'
-        : error.response?.data?.detail || 'Could not verify this PDF. Review and correct the extracted sections.');
+      setTailoringError(
+        timedOut
+          ? 'PDF verification timed out. Your local extraction is available below; retry verification when ready.'
+          : error.response?.data?.detail ||
+              'Could not verify this PDF. Review and correct the extracted sections.'
+      );
     } finally {
       setVerificationBusy(false);
     }
   };
 
+  const getMergedFinalStructure = () =>
+    mergeAcceptedStructure(
+      tailoredResult?.original_structure,
+      tailoredResult?.tailored_structure,
+      changeDecisions
+    );
+
   const acceptTailoredVersion = async () => {
     setTailoringBusy(true);
     setTailoringError('');
     try {
+      const merged = getMergedFinalStructure();
       const response = await candidateAPI.acceptTailoredResume({
-        structure: tailoredResult?.tailored_structure,
+        structure: merged,
         source_structure: tailoredResult?.original_structure,
         confirmed_keywords: confirmedKeywords,
         target_job: { company_name: job.company_name || '', title: job.title || '' },
       });
       const accepted = response.data?.resume;
-        if (!accepted?.id) throw new Error('The server did not return the saved resume. Please try again.');
+      if (!accepted?.id) {
+        throw new Error('The server did not return the saved resume. Please try again.');
+      }
       setAcceptedResume(accepted);
       setAvailableResumes((items) => [accepted, ...items.filter((item) => item.id !== accepted.id)]);
       setSelectedResumeId(String(accepted.id));
       toast.success('Accepted resume saved. It is selected as the email attachment.');
     } catch (error) {
-      const message = error.response?.data?.detail
-        || (error.code === 'ECONNABORTED'
+      const message =
+        error.response?.data?.detail ||
+        (error.code === 'ECONNABORTED'
           ? 'Saving this resume took too long. Check the backend and try again.'
           : error.message || 'Could not accept this version.');
       setTailoringError(message);
@@ -508,8 +838,9 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     setExportingDocx(true);
     setTailoringError('');
     try {
+      const merged = getMergedFinalStructure();
       const response = await candidateAPI.exportTailoredDocx({
-        structure: tailoredResult?.tailored_structure,
+        structure: merged,
         source_structure: tailoredResult?.original_structure,
         confirmed_keywords: confirmedKeywords,
       });
@@ -538,16 +869,21 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     URL.revokeObjectURL(url);
   };
 
-  const mailtoHref = emailRecipient || postContact?.email
-    ? `mailto:${encodeURIComponent(emailRecipient || postContact.email)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`
-    : null;
+  const mailtoHref =
+    emailRecipient || postContact?.email
+      ? `mailto:${encodeURIComponent(emailRecipient || postContact.email)}?subject=${encodeURIComponent(
+          emailSubject
+        )}&body=${encodeURIComponent(emailBody)}`
+      : null;
 
   const connectGmail = async () => {
     try {
       const response = await emailAPI.connectGmail();
       window.location.assign(response.data.authorization_url);
     } catch (error) {
-      setEmailSendError(error.response?.data?.detail || 'Could not start Google sign-in. Check the backend OAuth settings.');
+      setEmailSendError(
+        error.response?.data?.detail || 'Could not start Google sign-in. Check the backend OAuth settings.'
+      );
     }
   };
 
@@ -574,7 +910,10 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     setDraftMessage('');
     try {
       if (isDemoMode) {
-        localStorage.setItem(`recruitos_email_draft_${encodeURIComponent(jobKey)}`, JSON.stringify(payload));
+        localStorage.setItem(
+          `recruitos_email_draft_${encodeURIComponent(jobKey)}`,
+          JSON.stringify(payload)
+        );
       } else {
         await emailAPI.saveDraft(payload);
       }
@@ -601,8 +940,13 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
       setSendStatus({ status: 'sent', sent_at: response.data.sent_at });
       setSendConfirmOpen(false);
     } catch (error) {
-      setEmailSendError(error.response?.data?.detail || 'Email could not be sent. Your draft is still here.');
-      if (error.response?.status === 502 && String(error.response?.data?.detail || '').includes('Check Sent')) {
+      setEmailSendError(
+        error.response?.data?.detail || 'Email could not be sent. Your draft is still here.'
+      );
+      if (
+        error.response?.status === 502 &&
+        String(error.response?.data?.detail || '').includes('Check Sent')
+      ) {
         setSendStatus({ status: 'uncertain' });
       }
     } finally {
@@ -633,7 +977,7 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     setContactSaving(email);
     try {
       await savedJobsAPI.confirmRecruiterContact({
-        job_key: job.application_url || `${job.company_name || 'company'}:${job.id || job.job_id || job.title || 'job'}`,
+        job_key: jobKey,
         external_id: String(job.job_id || job.id || job.application_url || job.title || 'job'),
         company_name: job.company_name || 'Company',
         job_title: job.title || job.job_title || 'Role',
@@ -655,455 +999,1067 @@ export default function PrepareDrawer({ onClose, jobData, isApplied = false, onM
     }
   };
 
-  return (
-    <main className="mx-auto w-full max-w-5xl min-w-0 space-y-8 pb-12">
-      <header className="space-y-3 border-b border-line pb-6">
-        <button type="button" onClick={onClose} className="inline-flex items-center gap-2 text-sm theme-text-secondary theme-text-hover">
-          <span aria-hidden="true">&#8592;</span> Back
-        </button>
-        <div className="flex items-center gap-3">
-          <CompanyAvatar name={job.company_name || 'Company'} logo={job.logo} />
-          <div className="min-w-0">
-            <p className="text-sm theme-text-secondary truncate">{job.company_name || 'Selected company'}</p>
-            <h1 className="font-display text-2xl font-bold leading-tight theme-text-primary sm:text-3xl">{job.title || 'Prepare your application'}</h1>
-          </div>
+  const renderRecruiterContactBlock = () => (
+    <div className="flex flex-col gap-3 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] p-4">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="text-[15px] font-semibold text-[#16201D]">Recruiter contact</h3>
+        <p className="text-[13px] text-[#5B6662]">
+          Use a contact from the job post, the company&apos;s public pages, or Apollo.
+        </p>
+      </div>
+
+      {postContact ? (
+        <div className="flex flex-wrap items-center gap-3 text-[14px] text-[#16201D]">
+          {postContact.email && (
+            <span className="inline-flex items-center gap-1.5 break-all">
+              <Mail className="size-4 shrink-0 text-[#5B6662]" />
+              {postContact.email}
+            </span>
+          )}
+          {postContact.linkedin && (
+            <a
+              href={postContact.linkedin}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[#0A6C55] hover:underline"
+            >
+              <Linkedin className="size-4" /> LinkedIn profile
+            </a>
+          )}
         </div>
-        <p className="text-sm theme-text-secondary">Nothing is sent without your confirmation.</p>
-      </header>
-
-      <nav aria-label="Application steps" className="grid grid-cols-3 gap-2 border-b border-line pb-4">
-        {[
-          { id: 'resume', label: 'Resume' },
-          { id: 'outreach', label: 'Outreach' },
-          { id: 'apply', label: 'Apply' },
-        ].map((step, index) => (
-          <button key={step.id} type="button" onClick={() => setActiveStep(step.id)} aria-current={activeStep === step.id ? 'step' : undefined}
-            className={`flex items-center gap-2 py-2 text-left text-sm ${activeStep === step.id ? 'font-semibold theme-text-primary' : 'theme-text-secondary theme-text-hover'}`}>
-            <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs ${activeStep === step.id ? 'theme-active' : 'theme-bg-raised theme-text-secondary'}`}>{index + 1}</span>
-            {step.label}
-          </button>
-        ))}
-      </nav>
-
-      {activeStep === 'resume' && (
-        <section aria-label="Resume step" className="min-w-0 space-y-5">
-          <div className="space-y-3">
-                  {loading ? (
-                    <div role="status" className="flex items-center gap-3 border-b border-line py-5 text-sm theme-text-secondary">
-                      <span aria-hidden="true" className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-line border-t-line-strong" />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-medium theme-text-primary">Preparing your resume review</p>
-                        <p className="mt-1 text-xs">Checking your saved file and extracting job keywords. Your source file stays unchanged.</p>
-                      <div className="mt-3 h-1 overflow-hidden rounded-full theme-bg-raised"><div className="h-full w-1/3 animate-pulse rounded-full theme-bg-strong" /></div>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="border-b border-line py-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold theme-text-primary">{baseResume ? 'Base resume' : 'Choose a base resume'}</p>
-                            <p className="mt-1 truncate text-[11px] theme-text-secondary">
-                              {baseResume ? `${baseResume.file_name} · ${(baseResume.size_bytes / (1024 * 1024)).toFixed(2)} MB · reusable across jobs` : 'DOCX or PDF, up to 5 MB. Stored encrypted.'}
-                            </p>
-                          </div>
-                          <label className={`btn-secondary inline-flex cursor-pointer items-center gap-1.5 px-3 py-2 text-xs ${baseUploading || isDemoMode ? 'pointer-events-none opacity-50' : ''}`}>
-                            <Upload className="h-3.5 w-3.5" /> {baseUploading ? 'Uploading…' : baseResume ? 'Replace' : 'Upload base resume'}
-                            <input type="file" accept=".docx,.pdf" className="hidden" disabled={baseUploading || isDemoMode} onChange={uploadBaseResume} />
-                          </label>
-                        </div>
-                        {isDemoMode && <p className="mt-2 text-[10px] theme-text-secondary">Sign in to securely upload and tailor a base resume.</p>}
-                        {baseUploadError && <p role="alert" className="mt-2 text-xs theme-text-secondary">{baseUploadError}</p>}
-                      </div>
-
-                      {tailorResult?.has_resume && tailorAnalysis && (
-                        <>
-                          <div className="space-y-4 border-b border-line pb-5">
-                            <div>
-                              <h3 className="text-base font-semibold theme-text-primary">Review extracted resume</h3>
-                              <p className="mt-1 text-sm theme-text-secondary">Check the readable sections below. Correct anything the parser missed before generating.</p>
-                            </div>
-                            <ReadableResumeEditor structure={verifiedStructure} onChange={setVerifiedStructure} />
-                          </div>
-                          <div className="flex items-baseline gap-3 border-b border-line py-4">
-                            <span className="font-display text-3xl font-bold theme-text-secondary">{tailorAnalysis.score_before}%</span>
-                            <div>
-                              <p className="text-sm font-semibold theme-text-primary">Estimated keyword match</p>
-                              <p className="mt-0.5 text-xs theme-text-secondary">Share of relevant job keywords found in your source resume.</p>
-                            </div>
-                          </div>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <div className="border-b border-line py-4">
-                              <p className="mb-2 text-[10px] font-mono uppercase tracking-wider theme-text-secondary">Matched</p>
-                              <div className="flex flex-wrap gap-1.5">
-                                {(tailorAnalysis.matched || []).length ? tailorAnalysis.matched.map((word) => <span key={word} className="rounded-full border border-line theme-bg-raised px-2 py-1 text-[10px] theme-text-secondary">{word}</span>) : <span className="text-xs theme-text-secondary">No matches yet.</span>}
-                              </div>
-                            </div>
-                            <div className="border-b border-line py-4">
-                              <p className="mb-2 text-[10px] font-mono uppercase tracking-wider theme-text-secondary">Missing</p>
-                              <div className="space-y-1.5">
-                                {(tailorAnalysis.missing || []).length ? tailorAnalysis.missing.map(({ keyword, confirmable_skill }) => (
-                                  <label key={keyword} className="flex items-start gap-2 text-[11px] theme-text-secondary">
-                                    {confirmable_skill && <input type="checkbox" checked={confirmedKeywords.includes(keyword)} onChange={(event) => setConfirmedKeywords((items) => event.target.checked ? [...items, keyword] : items.filter((item) => item !== keyword))} />}
-                                    <span>{keyword}{confirmable_skill ? ' · confirm you have this skill to include it' : ''}</span>
-                                  </label>
-                                )) : <span className="text-xs theme-text-secondary">No missing keywords.</span>}
-                              </div>
-                            </div>
-                          </div>
-
-                          {tailorAnalysis.gemini_available && (
-                            <label className="flex items-start gap-2 border-b border-line py-4 text-[11px] theme-text-secondary">
-                              <input type="checkbox" checked={geminiConsent} onChange={(event) => setGeminiConsent(event.target.checked)} />
-                              <span>I consent to send my resume PDF, including my name and contact details, to Google Gemini to extract its structure. If I later tailor it, the resume text and job description will be sent, with my name, email and phone removed.</span>
-                            </label>
-                          )}
-                          {verificationBusy && <p role="status" className="text-sm theme-text-secondary">Reading the PDF and checking its sections.</p>}
-                          <div className="flex flex-wrap items-center gap-2">
-                            {tailorAnalysis.gemini_available && structureStatus === 'manual_review' && (
-                              <button type="button" disabled={tailoringBusy || verificationBusy || !geminiConsent} onClick={verifyResumeStructureWithGemini} className="btn-secondary px-4 py-2 text-xs disabled:opacity-50">
-                                {verificationBusy ? 'Reading PDF...' : 'Retry PDF verification'}
-                              </button>
-                            )}
-                            {structureStatus === 'consent_required' ? (
-                              <>
-                              <button type="button" disabled={tailoringBusy || verificationBusy || !geminiConsent} onClick={verifyResumeStructureWithGemini} className="btn-primary px-4 py-2 text-xs disabled:opacity-50">
-                                {verificationBusy ? 'Reading PDF...' : 'Extract & verify PDF'}
-                              </button>
-                              <button type="button" disabled={tailoringBusy || verificationBusy} onClick={() => setStructureStatus('manual_review')} className="btn-secondary px-4 py-2 text-xs disabled:opacity-50">
-                                Review local extraction instead
-                              </button>
-                              </>
-                            ) : (
-                              <button type="button" disabled={tailoringBusy || verificationBusy} onClick={generateResume} className="btn-primary px-4 py-2 text-xs disabled:opacity-50">
-                                {tailoringBusy ? 'Preparing...' : tailorAnalysis.gemini_available ? 'Generate tailored version' : 'Generate keyword-only version'}
-                              </button>
-                            )}
-                            {structureStatus === 'verified' && <span className="text-[10px] theme-text-secondary">PDF structure passed section, date and number checks.</span>}
-                            {tailoredResult?.notice && <span className="text-[11px] theme-text-secondary">{tailoredResult.notice}</span>}
-                          </div>
-                          {tailoringError && <p role="alert" className="text-xs theme-text-secondary">{tailoringError}</p>}
-                          {tailoredResult && (
-                            <>
-                              <div className="grid gap-3 lg:grid-cols-2">
-                                <div className="space-y-1">
-                                  <label className="label-clean">Original resume</label>
-                                  <textarea readOnly rows={16} value={tailoredResult.original_text || tailorAnalysis.original_text || ''} className="input-clean h-80 resize-y font-mono text-[11px] leading-relaxed" />
-                                </div>
-                                <div className="space-y-1">
-                                  <label htmlFor="tailored-resume-text" className="label-clean">New version · editable</label>
-                                  <textarea id="tailored-resume-text" readOnly rows={16} value={tailoredText} className="input-clean h-80 resize-y font-mono text-[11px] leading-relaxed" />
-                                </div>
-                              </div>
-                              {acceptedResume ? (
-                                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line theme-bg-raised p-3">
-                                  <span className="mr-auto text-xs theme-text-secondary">Accepted. The PDF is selected for the Email Draft attachment.</span>
-                                  <button type="button" onClick={downloadAcceptedDocx} disabled={exportingDocx} className="btn-secondary px-3 py-2 text-xs"><Download className="h-3.5 w-3.5" /> {exportingDocx ? 'Exporting…' : 'Export DOCX'}</button>
-                                  <button type="button" onClick={downloadAcceptedPdf} className="btn-secondary px-3 py-2 text-xs"><Download className="h-3.5 w-3.5" /> Export PDF</button>
-                                </div>
-                              ) : (
-                                <div className="flex flex-wrap gap-2">
-                                  <button type="button" disabled={tailoringBusy || !tailoredResult?.tailored_structure} onClick={acceptTailoredVersion} className="btn-primary px-4 py-2 text-xs disabled:opacity-50">Accept version</button>
-                                  <button type="button" disabled={tailoringBusy} onClick={() => { setTailoredResult(null); setTailoredText(''); setAcceptedResume(null); }} className="btn-secondary px-4 py-2 text-xs">Reject version</button>
-                                </div>
-                              )}
-                            </>
-                          )}
-                        </>
-                      )}
-                      {!tailorResult?.has_resume && !loading && <p className="text-xs theme-text-secondary">Upload a DOCX or PDF base resume (5 MB max) to see job keywords and tailor it.</p>}
-                      {tailorResult?.has_resume && !tailorAnalysis && !isDemoMode && baseResume && <p className="text-xs theme-text-secondary">Replace the current file with a text-readable DOCX or PDF no larger than 5 MB.</p>}
-                    </>
-                  )}
-                </div>
-        </section>
+      ) : (
+        <p className="inline-flex items-center gap-1.5 text-[14px] text-[#5B6662]">
+          <UserX className="size-4 shrink-0" />
+          No recruiter contact listed in this job post.
+        </p>
       )}
 
-      {activeStep === 'outreach' && (
-        <section aria-label="Outreach step" className="min-w-0 space-y-6">
-          <div className="space-y-3 border-b border-line pb-5">
-            <div>
-              <h2 className="font-display text-xl font-semibold theme-text-primary">Recruiter contact</h2>
-              <p className="mt-1 text-sm theme-text-secondary">Use a contact from the job post, the company's public pages, or Apollo.</p>
-            </div>
-            {/* Recruiter Contact */}
-              <div className="border-b border-line py-4 text-sm">
-                <p className="font-mono text-[10px] uppercase tracking-wider theme-text-secondary mb-1">
-                  Recruiter contact
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={findRecruiterContact}
+          disabled={contactLoading || !job.application_url || isDemoMode}
+          title={isDemoMode ? 'Sign in to check company pages' : undefined}
+        >
+          {contactLoading ? 'Checking company pages…' : 'Find recruiter contact'}
+        </Button>
+
+        {apolloSearchHref && (
+          <a
+            href={apolloSearchHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[#E3E7E5] bg-white px-3 text-[13px] font-medium text-[#16201D] hover:border-[#C8D1CE] hover:bg-[#ECF6F2]"
+          >
+            Find on Apollo
+            <ExternalLink className="size-3.5 text-[#5B6662]" />
+          </a>
+        )}
+      </div>
+
+      {apolloSearchHref && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex gap-2">
+            <Input
+              aria-label="Add recruiter email"
+              type="email"
+              value={manualEmail}
+              onChange={(event) => setManualEmail(event.target.value)}
+              placeholder="Add recruiter email manually"
+              className="h-9 flex-1 text-[14px]"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 shrink-0"
+              disabled={!manualEmail.trim() || Boolean(contactSaving)}
+              onClick={() => confirmContact(null, true)}
+            >
+              {contactSaving === manualEmail.trim() ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+          <p className="text-[12px] text-[#5B6662]">
+            We never guess emails. Only public company pages or entries you add are saved.
+          </p>
+        </div>
+      )}
+
+      {contactError && (
+        <p role="alert" className="text-[13px] text-[#B42318]">
+          {contactError}
+        </p>
+      )}
+      {contactItems?.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {contactItems.map((item) => (
+            <div
+              key={`${item.email}-${item.source_url}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E3E7E5] bg-white p-3 text-[13px]"
+            >
+              <div className="min-w-0">
+                <p className="break-all font-semibold text-[#16201D]">
+                  {item.email}{' '}
+                  <span className="font-normal text-[#5B6662]">· {item.label}</span>
                 </p>
-                {postContact ? (
-                  <div className="flex flex-wrap items-center gap-3 theme-text-primary">
-                    {postContact.email && (
-                      <span className="inline-flex items-center gap-1.5 break-all">
-                        <Mail className="h-3.5 w-3.5 theme-text-secondary shrink-0" />
-                        {postContact.email}
-                      </span>
-                    )}
-                    {postContact.linkedin && (
-                      <a
-                        href={postContact.linkedin}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 theme-text-secondary hover:underline"
-                      >
-                        <Linkedin className="h-3.5 w-3.5" /> LinkedIn profile
-                      </a>
-                    )}
-                  </div>
-                ) : (
-                  <p className="inline-flex items-center gap-1.5 theme-text-secondary">
-                    <UserX className="h-3.5 w-3.5 theme-text-secondary" />
-                    No recruiter contact listed in this job post.
-                  </p>
-                )}
-                <p className="mt-2 text-[10px] theme-text-secondary">We never guess. We only check the company's own public pages.</p>
-                <button
-                  type="button"
-                  onClick={findRecruiterContact}
-                  disabled={contactLoading || !job.application_url || isDemoMode}
-                  className="btn-secondary mt-3 py-2 px-3 text-xs disabled:opacity-50"
-                  title={isDemoMode ? 'Sign in to check company pages' : undefined}
+                <a
+                  className="block truncate text-[#0A6C55] hover:underline"
+                  href={item.source_url}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  {contactLoading ? 'Checking company pages…' : 'Find recruiter contact'}
-                </button>
-                {apolloSearchHref && (
-                  <div className="mt-3">
-                    <a
-                      href={apolloSearchHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-secondary inline-flex py-2 px-3 text-xs"
-                    >
-                      Find recruiters on Apollo <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                    <p className="mt-1 text-[10px] theme-text-secondary">Opens Apollo. Login required.</p>
-                    <div className="mt-2 flex gap-2">
-                      <input
-                        aria-label="Add recruiter email"
-                        type="email"
-                        value={manualEmail}
-                        onChange={(event) => setManualEmail(event.target.value)}
-                        placeholder="Add recruiter email"
-                        className="min-w-0 flex-1 rounded-lg border border-line theme-bg-raised px-3 py-2 theme-text-primary placeholder:theme-text-secondary"
-                      />
-                      <button
-                        type="button"
-                        disabled={!manualEmail.trim() || Boolean(contactSaving)}
-                        onClick={() => confirmContact(null, true)}
-                        className="btn-secondary px-3 py-2 disabled:opacity-50"
-                      >
-                        {contactSaving === manualEmail.trim() ? 'Saving…' : 'Save'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {contactError && <p role="alert" className="mt-2 theme-text-secondary">{contactError}</p>}
-                {contactItems?.length > 0 && (
-                  <div className="mt-3 space-y-2">
-                    {contactItems.map((item) => (
-                      <div key={`${item.email}-${item.source_url}`} className="border-b border-line py-3 theme-text-primary">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="break-all font-semibold">{item.email} <span className="font-normal theme-text-secondary">· {item.label}</span></p>
-                            <a className="block truncate theme-text-secondary hover:underline" href={item.source_url} target="_blank" rel="noreferrer">{item.source_url}</a>
-                            <p className="mt-0.5 text-[10px] theme-text-secondary">Fetched {new Date(item.fetched_at).toLocaleString()}</p>
-                          </div>
-                          <button type="button" disabled={Boolean(contactSaving)} onClick={() => confirmContact(item)} className="btn-primary shrink-0 px-3 py-1.5 text-xs">
-                            {contactSaving === item.email ? 'Saving…' : 'Confirm & save'}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {contactItems?.length === 0 && (
-                  <div className="mt-3 space-y-2">
-                    <p className="theme-text-secondary">No public recruiter email found.</p>
-                  </div>
+                  {item.source_url}
+                </a>
+              </div>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={Boolean(contactSaving)}
+                onClick={() => confirmContact(item)}
+              >
+                {contactSaving === item.email ? 'Saving…' : 'Confirm & save'}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {contactItems?.length === 0 && (
+        <p className="text-[13px] text-[#5B6662]">No public recruiter email found.</p>
+      )}
+    </div>
+  );
+
+  const renderResumeSection = () => {
+    const missingFields = [];
+    if (verifiedStructure && !String(verifiedStructure.name || '').trim()) {
+      missingFields.push('name');
+    }
+    if (verifiedStructure && !(verifiedStructure.sections || []).length) {
+      missingFields.push('sections');
+    }
+    const showMissingWarning =
+      missingFields.length > 0 || Boolean(tailorAnalysis?.structure_errors?.length);
+
+    const diffLines = tailoredResult
+      ? computeResumeDiffLines(
+          tailoredResult.original_text || tailorAnalysis?.original_text || '',
+          tailoredText
+        )
+      : [];
+    const changedCount = diffLines.filter((line) => line.changed).length;
+
+    return (
+      <section aria-label="Resume step" className="flex min-w-0 flex-col gap-5">
+        {loading ? (
+          <div
+            role="status"
+            className="flex items-center gap-3 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] p-4 text-[14px] text-[#5B6662]"
+          >
+            <span
+              aria-hidden="true"
+              className="size-5 shrink-0 animate-spin rounded-full border-2 border-[#E3E7E5] border-t-[#0A6C55]"
+            />
+            <p className="font-medium text-[#16201D]">Loading resume…</p>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-[14px] font-semibold text-[#16201D]">
+                  {baseResume ? baseResume.file_name : 'No base resume'}
+                </p>
+                {baseUploadError && (
+                  <p role="alert" className="mt-0.5 text-[13px] text-[#B42318]">
+                    {baseUploadError}
+                  </p>
                 )}
               </div>
-          </div>
-          <div className="flex gap-6 border-b border-line" role="tablist" aria-label="Outreach draft type">
-            <button type="button" role="tab" aria-selected={outreachTab === 'email'} onClick={() => setOutreachTab('email')} className={`pb-3 text-sm ${outreachTab === 'email' ? 'border-b-2 border-accent font-semibold theme-text-primary' : 'theme-text-secondary'}`}>Email</button>
-            <button type="button" role="tab" aria-selected={outreachTab === 'linkedin'} onClick={() => setOutreachTab('linkedin')} className={`pb-3 text-sm ${outreachTab === 'linkedin' ? 'border-b-2 border-accent font-semibold theme-text-primary' : 'theme-text-secondary'}`}>LinkedIn</button>
-          </div>
-          {outreachTab === 'email' && (
-            <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-4">
-                    <div>
-                      <p className="text-xs font-semibold theme-text-primary">{gmailConnected ? 'Gmail connected' : 'Gmail not connected'}</p>
-                      <p className="mt-0.5 text-[10px] theme-text-secondary">Send from your Gmail only after you review and confirm.</p>
+
+              <label
+                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] border border-[#E3E7E5] bg-white px-3 text-[13px] font-medium text-[#16201D] hover:border-[#C8D1CE] hover:bg-[#ECF6F2] ${
+                  baseUploading || isDemoMode ? 'pointer-events-none opacity-50' : ''
+                }`}
+              >
+                <Upload className="size-3.5" />
+                {baseUploading ? 'Uploading…' : baseResume ? 'Replace' : 'Upload'}
+                <input
+                  type="file"
+                  accept=".docx,.pdf"
+                  className="hidden"
+                  disabled={baseUploading || isDemoMode}
+                  onChange={uploadBaseResume}
+                />
+              </label>
+            </div>
+
+            {isDemoMode && tailorResult?.has_resume && (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[15px] font-semibold text-[#16201D]">
+                    Tailored preview (demo)
+                  </h3>
+                  <div className="flex gap-2">
+                    <CopyBtn text={tailorResult.plain_text || ''} label="Copy" />
+                    <Button type="button" variant="default" size="sm" onClick={handleDownloadTxt}>
+                      <Download className="size-3.5" /> Download
+                    </Button>
+                  </div>
+                </div>
+                <div className="max-h-96 overflow-y-auto rounded-[10px] border border-[#E3E7E5] bg-white py-2 font-mono text-[13px] leading-[1.55]">
+                  {computeResumeDiffLines(
+                    demoResumes[0]?.parsed_data?.raw_text || '',
+                    tailorResult.plain_text || ''
+                  ).map((line) => (
+                    <div
+                      key={line.id}
+                      className={`whitespace-pre-wrap px-3.5 py-0.5 ${
+                        line.changed
+                          ? 'border-l-[3px] border-l-[#0A6C55] bg-[#ECF6F2] pl-[11px] text-[#16201D]'
+                          : 'text-[#16201D]'
+                      }`}
+                    >
+                      {line.text || '\u00A0'}
                     </div>
-                    {gmailConnected ? (
-                      <button type="button" onClick={disconnectGmail} className="btn-secondary px-3 py-1.5 text-xs">Disconnect Gmail</button>
-                    ) : (
-                      <button type="button" disabled={gmailStatusLoading || isDemoMode} onClick={connectGmail} className="btn-secondary px-3 py-1.5 text-xs disabled:opacity-50">
-                        {gmailStatusLoading ? 'Checking…' : 'Connect Gmail'}
-                      </button>
-                    )}
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tailorResult?.has_resume && tailorAnalysis && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E3E7E5] pb-4">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-[26px] font-semibold tabular-nums text-[#0A6C55]">
+                      {tailorAnalysis.score_before}%
+                    </span>
+                    <span className="text-[14px] font-medium text-[#16201D]">
+                      keyword match
+                    </span>
                   </div>
-                  <div>
-                    <label htmlFor="draft-recipient" className="label-clean">To (draft only)</label>
-                    <input
-                      id="draft-recipient"
-                      type="email"
-                      value={emailRecipient}
-                      onChange={(e) => setEmailRecipient(e.target.value)}
-                      placeholder="Paste or save a recruiter email"
-                      className="input-clean text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="draft-subject" className="label-clean">Subject</label>
-                    <input
-                      id="draft-subject"
-                      type="text"
-                      value={emailSubject}
-                      onChange={(e) => setEmailSubject(e.target.value)}
-                      className="input-clean text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="draft-body" className="label-clean">Editable email draft</label>
-                    <textarea
-                      id="draft-body"
-                      rows={8}
-                      value={emailBody}
-                      onChange={(e) => setEmailBody(e.target.value)}
-                      className="input-clean text-xs leading-relaxed resize-y"
-                    />
-                  </div>
-                  <div className="border-b border-line py-4 space-y-2">
-                    <label htmlFor="draft-resume" className="label-clean">PDF attachment</label>
-                    <div className="flex gap-2">
-                      <select
-                        id="draft-resume"
-                        value={selectedResumeId}
-                        onChange={(event) => setSelectedResumeId(event.target.value)}
-                        className="input-clean min-w-0 flex-1 text-xs"
-                      >
-                        <option value="">No attachment</option>
-                        {pdfResumes.map((resume) => <option key={resume.id} value={resume.id}>{resume.file_name || `Resume ${resume.id}`}</option>)}
-                      </select>
-                      {selectedResumeId && <button type="button" onClick={() => setSelectedResumeId('')} className="btn-secondary px-3 py-2 text-xs">Remove</button>}
-                    </div>
-                    {selectedResume && (
-                      <div className="overflow-hidden rounded-lg border border-line">
-                        {resumePreviewUrl ? (
-                          <iframe title="Resume PDF preview" src={resumePreviewUrl} className="h-52 w-full theme-bg-surface" />
-                        ) : <p className="p-3 text-xs theme-text-secondary">{resumePreviewError || 'Loading PDF preview…'}</p>}
-                      </div>
-                    )}
-                    {pdfResumes.length === 0 && <p className="text-[11px] theme-text-secondary">Upload a PDF resume to attach it.</p>}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <CopyBtn text={`Subject: ${emailSubject}\n\n${emailBody}`} label="Copy email" />
-                    <button type="button" onClick={saveEmailDraft} disabled={draftSaving} className="btn-secondary py-1.5 px-3 text-xs disabled:opacity-50">
-                      {draftSaving ? 'Saving…' : 'Save draft'}
+                  <button
+                    type="button"
+                    onClick={() => setDetailsDrawerOpen(true)}
+                    className="text-[14px] font-medium text-[#0A6C55] hover:text-[#085845] hover:underline"
+                  >
+                    Edit details
+                  </button>
+                </div>
+
+                {showMissingWarning && (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-[13px] text-[#92400E]"
+                  >
+                    <span>
+                      Missing required field
+                      {missingFields.length > 0 ? `: ${missingFields.join(', ')}.` : ' in extracted resume.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDetailsDrawerOpen(true)}
+                      className="font-semibold underline underline-offset-2"
+                    >
+                      Edit details
                     </button>
-                    {gmailConnected ? (
-                      <button
-                        type="button"
-                        disabled={!emailRecipient.trim() || !emailSubject.trim() || !emailBody.trim() || emailSending || ['sent', 'sending', 'uncertain'].includes(sendStatus?.status)}
-                        onClick={() => { setEmailSendError(''); setSendConfirmOpen(true); }}
-                        className="btn-primary py-1.5 px-3 text-xs disabled:opacity-50"
-                      >
-                        Review and send
-                      </button>
-                    ) : mailtoHref && sendStatus?.status !== 'sent' && (
-                      <a href={mailtoHref} className="btn-secondary py-1.5 px-3 text-xs">
-                        <Mail className="h-3.5 w-3.5" /> Open in mail app (no attachment)
-                      </a>
-                    )}
                   </div>
-                  {draftMessage && <p role="status" className="text-[11px] theme-text-secondary">{draftMessage}</p>}
-                  {emailSendError && <p role="alert" className="text-xs theme-text-secondary">{emailSendError}</p>}
-                  {sendStatus?.status === 'sent' && <p role="status" className="text-xs theme-text-secondary">This job was already emailed. Sent {sendStatus.sent_at ? new Date(sendStatus.sent_at).toLocaleString() : ''}</p>}
-                  {sendStatus?.status === 'uncertain' && <p role="alert" className="text-xs theme-text-secondary">Gmail delivery could not be confirmed. Check Gmail Sent before taking any further action.</p>}
-                  {sendStatus?.status === 'sending' && <p role="status" className="text-xs theme-text-secondary">A send for this job is in progress.</p>}
-                  <p className="text-[11px] theme-text-secondary">
-                    Nothing is sent without your confirmation.
-                  </p>
-                  {sendConfirmOpen && (
-                    <div className="fixed inset-0 z-[70] flex items-center justify-center theme-overlay p-4" role="dialog" aria-modal="true" aria-labelledby="send-confirm-title">
-                      <div className="w-full max-w-lg space-y-3 rounded-xl border border-line theme-bg-surface p-5">
-                        <h3 id="send-confirm-title" className="font-display text-lg font-bold theme-text-primary">Review and send</h3>
-                        <div className="space-y-2 border-b border-line py-4 text-xs theme-text-primary">
-                          <p className="break-all"><strong>To:</strong> {emailRecipient}</p>
-                          <p className="break-words"><strong>Subject:</strong> {emailSubject}</p>
-                          <div><strong>Body:</strong><pre className="mt-1 whitespace-pre-wrap font-sans">{emailBody}</pre></div>
-                          <p><strong>Attachment:</strong> {selectedResume ? selectedResume.file_name : 'None'}</p>
-                        </div>
-                        <p className="text-[11px] theme-text-secondary">This sends one email now from your connected Gmail account.</p>
-                        <div className="flex justify-end gap-2">
-                          <button type="button" disabled={emailSending} onClick={() => setSendConfirmOpen(false)} className="btn-secondary px-3 py-2 text-xs">Back to draft</button>
-                          <button type="button" disabled={emailSending} onClick={sendConfirmedEmail} className="btn-primary px-3 py-2 text-xs disabled:opacity-50">{emailSending ? 'Sending…' : 'Send email'}</button>
-                        </div>
-                      </div>
+                )}
+
+                <div className="grid gap-4 border-b border-[#E3E7E5] pb-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-2">
+                    <p className="text-[13px] font-semibold text-[#16201D]">Matched keywords</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(tailorAnalysis.matched || []).length ? (
+                        tailorAnalysis.matched.map((word) => (
+                          <span
+                            key={word}
+                            className="rounded-[6px] border border-[#0A6C55]/25 bg-[#ECF6F2] px-2 py-0.5 text-[13px] font-medium text-[#0A6C55]"
+                          >
+                            {word}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[13px] text-[#5B6662]">None</span>
+                      )}
                     </div>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <p className="text-[13px] font-semibold text-[#16201D]">Missing keywords</p>
+                    <div className="flex flex-col gap-1.5">
+                      {(tailorAnalysis.missing || []).length ? (
+                        tailorAnalysis.missing.map(({ keyword, confirmable_skill }) => (
+                          <label
+                            key={keyword}
+                            className="flex items-start gap-2 text-[13px] text-[#5B6662]"
+                          >
+                            {confirmable_skill && (
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 accent-[#0A6C55]"
+                                checked={confirmedKeywords.includes(keyword)}
+                                onChange={(event) =>
+                                  setConfirmedKeywords((items) =>
+                                    event.target.checked
+                                      ? [...items, keyword]
+                                      : items.filter((item) => item !== keyword)
+                                  )
+                                }
+                              />
+                            )}
+                            <span className="text-[#16201D]">{keyword}</span>
+                          </label>
+                        ))
+                      ) : (
+                        <span className="text-[13px] text-[#5B6662]">None</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {tailorAnalysis.gemini_available && !geminiConsent && (
+                  <label className="flex items-start gap-2.5 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] p-3 text-[13px] leading-[1.45] text-[#5B6662]">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 shrink-0 accent-[#0A6C55]"
+                      checked={geminiConsent}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setGeminiConsent(checked);
+                        setGeminiConsentStorage(checked);
+                      }}
+                    />
+                    <span className="min-w-0 break-words">{GEMINI_CONSENT_TEXT}</span>
+                  </label>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    disabled={
+                      tailoringBusy ||
+                      (tailorAnalysis.gemini_available && !geminiConsent && structureStatus === 'consent_required')
+                    }
+                    onClick={handleTailorResume}
+                  >
+                    {tailoringBusy ? 'Tailoring…' : 'Tailor resume'}
+                  </Button>
+                  {tailoredResult?.notice && !tailorFailed && (
+                    <span className="text-[13px] text-[#5B6662]">{tailoredResult.notice}</span>
                   )}
                 </div>
-          )}
-          {outreachTab === 'linkedin' && (
-            <div className="space-y-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-li-short" className="label-clean mb-0">
-                        Connection note ({liShort.length}/300)
-                      </label>
-                      <CopyBtn text={liShort} />
-                    </div>
-                    <textarea
-                      id="draft-li-short"
-                      rows={3}
-                      maxLength={300}
-                      value={liShort}
-                      onChange={(e) => setLiShort(e.target.value)}
-                      className="input-clean text-xs leading-relaxed resize-none"
-                    />
-                  </div>
 
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-li-long" className="label-clean mb-0">
-                        Follow-up message
-                      </label>
-                      <CopyBtn text={liMessage} />
-                    </div>
-                    <textarea
-                      id="draft-li-long"
-                      rows={6}
-                      value={liMessage}
-                      onChange={(e) => setLiMessage(e.target.value)}
-                      className="input-clean text-xs leading-relaxed resize-y"
-                    />
-                  </div>
-                </div>
-          )}
-        </section>
-      )}
+                {tailoringError && (
+                  <p role="alert" className="flex flex-wrap items-center gap-2 text-[13px] text-[#B42318]">
+                    <span>{tailoringError}</span>
+                    {tailorFailed && (
+                      <button
+                        type="button"
+                        onClick={handleTailorResume}
+                        disabled={tailoringBusy}
+                        className="font-semibold text-[#0A6C55] underline underline-offset-2 hover:text-[#085845]"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </p>
+                )}
 
-      {activeStep === 'apply' && (
-        <section aria-label="Apply step" className="max-w-2xl space-y-6">
-          <div>
-            <h2 className="font-display text-xl font-semibold theme-text-primary">Apply on the company site</h2>
-            <p className="mt-2 text-sm leading-6 theme-text-secondary">Review your resume and outreach, then complete the application directly with the employer.</p>
+                {tailoredResult && !tailorFailed && (() => {
+                  const structureChanges = extractStructureChanges(
+                    tailoredResult.original_structure,
+                    tailoredResult.tailored_structure
+                  );
+                  const noMeaningfulChanges =
+                    Boolean(tailoredResult.no_changes) || structureChanges.length === 0;
+                  const mergedStructure = mergeAcceptedStructure(
+                    tailoredResult.original_structure,
+                    tailoredResult.tailored_structure,
+                    changeDecisions
+                  );
+                  const acceptedCount = structureChanges.filter(
+                    (ch) => changeDecisions[ch.id] !== 'reject'
+                  ).length;
+
+                  if (noMeaningfulChanges) {
+                    return (
+                      <div className="rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] px-4 py-3 text-[14px] text-[#5B6662]">
+                        No changes suggested
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-col gap-5">
+                      {/* Before / After pairs with per-change Accept / Reject */}
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[15px] font-semibold text-[#16201D]">
+                            Suggested changes
+                          </h3>
+                          <span className="text-[13px] tabular-nums text-[#5B6662]">
+                            {acceptedCount} of {structureChanges.length} accepted
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col gap-2.5">
+                          {structureChanges.map((change) => {
+                            const decision = changeDecisions[change.id] || 'accept';
+                            const isAccepted = decision !== 'reject';
+                            return (
+                              <div
+                                key={change.id}
+                                className={`rounded-[10px] border p-3.5 flex flex-col gap-2.5 ${
+                                  isAccepted
+                                    ? 'border-[#0A6C55]/35 bg-[#ECF6F2]/50'
+                                    : 'border-[#E3E7E5] bg-[#F7F8F7]'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[12px] font-semibold text-[#5B6662]">
+                                    {readableSectionTitle(change.sectionTitle)}
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      variant={isAccepted ? 'default' : 'outline'}
+                                      size="sm"
+                                      onClick={() =>
+                                        setChangeDecisions((prev) => ({
+                                          ...prev,
+                                          [change.id]: 'accept',
+                                        }))
+                                      }
+                                    >
+                                      Accept
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant={!isAccepted ? 'destructive' : 'outline'}
+                                      size="sm"
+                                      onClick={() =>
+                                        setChangeDecisions((prev) => ({
+                                          ...prev,
+                                          [change.id]: 'reject',
+                                        }))
+                                      }
+                                    >
+                                      Reject
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                <div className="grid gap-2 sm:grid-cols-2">
+                                  <div className="rounded-[8px] border border-[#E3E7E5] bg-white p-2.5">
+                                    <p className="text-[11px] font-semibold text-[#5B6662]">Before</p>
+                                    <p className="mt-1 text-[13px] leading-[1.45] text-[#5B6662] break-words">
+                                      {change.before}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-[8px] border border-[#0A6C55]/25 bg-white p-2.5">
+                                    <p className="text-[11px] font-semibold text-[#0A6C55]">After</p>
+                                    <p className="mt-1 text-[13px] leading-[1.45] text-[#16201D] break-words">
+                                      {change.after}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Formatted one-page resume preview matching PDF */}
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[15px] font-semibold text-[#16201D]">
+                            Resume preview
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {acceptedResume ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={downloadAcceptedDocx}
+                                  disabled={exportingDocx}
+                                >
+                                  <Download className="size-3.5" />
+                                  DOCX
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="default"
+                                  size="sm"
+                                  onClick={downloadAcceptedPdf}
+                                >
+                                  <Download className="size-3.5" />
+                                  Download PDF
+                                </Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="default"
+                                  size="sm"
+                                  disabled={tailoringBusy || acceptedCount === 0}
+                                  onClick={acceptTailoredVersion}
+                                >
+                                  Save tailored PDF
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={downloadAcceptedDocx}
+                                  disabled={exportingDocx}
+                                >
+                                  <Download className="size-3.5" />
+                                  DOCX
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <FormattedResumePreview structure={mergedStructure} />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <SideDrawer
+                  open={detailsDrawerOpen}
+                  onClose={() => setDetailsDrawerOpen(false)}
+                  title="Edit details"
+                  subtitle={baseResume?.file_name}
+                  widthClass="max-w-xl"
+                >
+                  <ReadableResumeEditor
+                    structure={verifiedStructure}
+                    onChange={setVerifiedStructure}
+                  />
+                </SideDrawer>
+              </>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
+
+  const renderEmailSection = () => (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] p-3.5">
+        <div>
+          <p className="text-[14px] font-semibold text-[#16201D]">
+            {gmailConnected ? 'Gmail connected' : 'Gmail not connected'}
+          </p>
+          <p className="text-[13px] text-[#5B6662]">
+            Send from your Gmail only after you review and confirm.
+          </p>
+        </div>
+        {gmailConnected ? (
+          <Button type="button" variant="outline" size="sm" onClick={disconnectGmail}>
+            Disconnect Gmail
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={gmailStatusLoading || isDemoMode}
+            onClick={connectGmail}
+          >
+            {gmailStatusLoading ? 'Checking…' : 'Connect Gmail'}
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor="draft-recipient" className="text-[13px] font-medium text-[#5B6662]">
+          To (draft only)
+        </label>
+        <Input
+          id="draft-recipient"
+          type="email"
+          value={emailRecipient}
+          onChange={(e) => setEmailRecipient(e.target.value)}
+          placeholder="Paste or save a recruiter email"
+        />
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor="draft-subject" className="text-[13px] font-medium text-[#5B6662]">
+          Subject
+        </label>
+        <Input
+          id="draft-subject"
+          type="text"
+          value={emailSubject}
+          onChange={(e) => setEmailSubject(e.target.value)}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor="draft-body" className="text-[13px] font-medium text-[#5B6662]">
+          Editable email draft
+        </label>
+        <Textarea
+          id="draft-body"
+          rows={8}
+          value={emailBody}
+          onChange={(e) => setEmailBody(e.target.value)}
+          className="resize-y leading-[1.55]"
+        />
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-[#E3E7E5] pt-4">
+        <label htmlFor="draft-resume" className="text-[13px] font-medium text-[#5B6662]">
+          PDF attachment
+        </label>
+        <div className="flex gap-2">
+          <Select
+            id="draft-resume"
+            value={selectedResumeId}
+            onChange={(event) => setSelectedResumeId(event.target.value)}
+            className="flex-1"
+          >
+            <option value="">No attachment</option>
+            {pdfResumes.map((resume) => (
+              <option key={resume.id} value={resume.id}>
+                {resume.file_name || `Resume ${resume.id}`}
+              </option>
+            ))}
+          </Select>
+          {selectedResumeId && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-10 shrink-0"
+              onClick={() => setSelectedResumeId('')}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+        {selectedResume && (
+          <div className="overflow-hidden rounded-[10px] border border-[#E3E7E5]">
+            {resumePreviewUrl ? (
+              <iframe title="Resume PDF preview" src={resumePreviewUrl} className="h-52 w-full bg-white" />
+            ) : (
+              <p className="p-3 text-[13px] text-[#5B6662]">
+                {resumePreviewError || 'Loading PDF preview…'}
+              </p>
+            )}
           </div>
-          {job.application_url ? (
-            <a href={job.application_url} target="_blank" rel="noopener noreferrer" className="btn-primary inline-flex">
-              Open official apply page <ExternalLink className="h-4 w-4" />
+        )}
+        {pdfResumes.length === 0 && (
+          <p className="text-[13px] text-[#5B6662]">Upload a PDF resume to attach it.</p>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <CopyBtn text={`Subject: ${emailSubject}\n\n${emailBody}`} label="Copy email" />
+        <Button type="button" variant="outline" size="sm" onClick={saveEmailDraft} disabled={draftSaving}>
+          {draftSaving ? 'Saving…' : 'Save draft'}
+        </Button>
+        {gmailConnected ? (
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={
+              !emailRecipient.trim() ||
+              !emailSubject.trim() ||
+              !emailBody.trim() ||
+              emailSending ||
+              ['sent', 'sending', 'uncertain'].includes(sendStatus?.status)
+            }
+            onClick={() => {
+              setEmailSendError('');
+              setSendConfirmOpen(true);
+            }}
+          >
+            Review and send
+          </Button>
+        ) : (
+          mailtoHref &&
+          sendStatus?.status !== 'sent' && (
+            <a
+              href={mailtoHref}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[#E3E7E5] bg-white px-3 text-[13px] font-medium text-[#16201D] hover:border-[#C8D1CE] hover:bg-[#ECF6F2]"
+            >
+              <Mail className="size-3.5" /> Open in mail app
             </a>
-          ) : <p className="text-sm theme-text-secondary">This job does not have an official apply link.</p>}
-          {onMarkApplied && (
-            <div className="border-t border-line pt-5">
-              <button type="button" onClick={onMarkApplied} className={`inline-flex items-center gap-2 text-sm font-semibold ${isApplied ? 'theme-text-secondary' : 'theme-text-primary theme-text-hover'}`}>
-                <Check className="h-4 w-4" /> {isApplied ? 'Marked as applied' : 'Mark as applied'}
-              </button>
-              <p className="mt-1 text-xs theme-text-secondary">This only updates your tracking status. It does not submit the application.</p>
-            </div>
-          )}
-        </section>
+          )
+        )}
+      </div>
+
+      {draftMessage && (
+        <p role="status" className="text-[13px] text-[#5B6662]">
+          {draftMessage}
+        </p>
       )}
+      {emailSendError && (
+        <p role="alert" className="text-[13px] text-[#B42318]">
+          {emailSendError}
+        </p>
+      )}
+      {sendStatus?.status === 'sent' && (
+        <p role="status" className="text-[13px] text-[#0A6C55]">
+          This job was already emailed. Sent{' '}
+          {sendStatus.sent_at ? new Date(sendStatus.sent_at).toLocaleString() : ''}
+        </p>
+      )}
+      {sendStatus?.status === 'uncertain' && (
+        <p role="alert" className="text-[13px] text-[#92400E]">
+          Gmail delivery could not be confirmed. Check Gmail Sent before taking any further action.
+        </p>
+      )}
+      {sendStatus?.status === 'sending' && (
+        <p role="status" className="text-[13px] text-[#5B6662]">
+          A send for this job is in progress.
+        </p>
+      )}
+      <p className="text-[12px] text-[#5B6662]">Nothing is sent without your confirmation.</p>
+
+      {sendConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#16201D]/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="send-confirm-title"
+        >
+          <div className="flex w-full max-w-lg flex-col gap-3 rounded-[10px] border border-[#E3E7E5] bg-white p-5">
+            <h3 id="send-confirm-title" className="text-[18px] font-semibold text-[#16201D]">
+              Review and send
+            </h3>
+            <div className="flex flex-col gap-2 border-y border-[#E3E7E5] py-4 text-[14px] text-[#16201D]">
+              <p className="break-all">
+                <strong>To:</strong> {emailRecipient}
+              </p>
+              <p className="break-words">
+                <strong>Subject:</strong> {emailSubject}
+              </p>
+              <div>
+                <strong>Body:</strong>
+                <pre className="mt-1 whitespace-pre-wrap font-sans text-[14px]">{emailBody}</pre>
+              </div>
+              <p>
+                <strong>Attachment:</strong> {selectedResume ? selectedResume.file_name : 'None'}
+              </p>
+            </div>
+            <p className="text-[13px] text-[#5B6662]">
+              This sends one email now from your connected Gmail account.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={emailSending}
+                onClick={() => setSendConfirmOpen(false)}
+              >
+                Back to draft
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={emailSending}
+                onClick={sendConfirmedEmail}
+              >
+                {emailSending ? 'Sending…' : 'Send email'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const saveLinkedInDraft = () => {
+    try {
+      const payload = {
+        job_key: jobKey,
+        company_name: job.company_name || 'Company',
+        job_title: job.title || job.job_title || 'Role',
+        location: job.location || '',
+        application_url: job.application_url || '',
+        recruiter_contact: postContact || null,
+        linkedin_short: liShort,
+        linkedin_message: liMessage,
+        updated_at: new Date().toISOString(),
+        status: 'draft',
+      };
+      localStorage.setItem(
+        `recruitos_linkedin_draft_${encodeURIComponent(jobKey)}`,
+        JSON.stringify(payload)
+      );
+      setLiDraftMessage('LinkedIn draft saved for this job.');
+    } catch {
+      setLiDraftMessage('Could not save LinkedIn draft in this browser.');
+    }
+  };
+
+  const renderLinkedInSection = () => (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="draft-li-short" className="text-[13px] font-medium text-[#5B6662]">
+            Connection note ({liShort.length}/300)
+          </label>
+          <CopyBtn text={liShort} />
+        </div>
+        <Textarea
+          id="draft-li-short"
+          rows={3}
+          maxLength={300}
+          value={liShort}
+          onChange={(e) => setLiShort(e.target.value)}
+          className="resize-none leading-[1.55]"
+        />
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="draft-li-long" className="text-[13px] font-medium text-[#5B6662]">
+            Follow-up message
+          </label>
+          <CopyBtn text={liMessage} />
+        </div>
+        <Textarea
+          id="draft-li-long"
+          rows={6}
+          value={liMessage}
+          onChange={(e) => setLiMessage(e.target.value)}
+          className="resize-y leading-[1.55]"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E3E7E5] pt-3">
+        <p className="text-[13px] text-[#5B6662]">
+          {liDraftMessage || 'Saved locally so it appears on your Outreach page. Nothing is sent automatically.'}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={saveLinkedInDraft}>
+          Save LinkedIn draft
+        </Button>
+      </div>
+    </div>
+  );
+
+  // Embedded mode for Applications.jsx tabs
+  if (embeddedTab) {
+    return (
+      <div className="flex min-w-0 flex-col gap-5">
+        {embeddedTab === 'resume' && renderResumeSection()}
+        {embeddedTab === 'email' && (
+          <>
+            {renderRecruiterContactBlock()}
+            {renderEmailSection()}
+          </>
+        )}
+        {embeddedTab === 'linkedin' && (
+          <>
+            {postContact && (
+              <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#E3E7E5] bg-[#F7F8F7] px-4 py-3 text-[14px]">
+                <span className="font-medium text-[#16201D]">Recruiter contact:</span>
+                {postContact.linkedin && (
+                  <a
+                    href={postContact.linkedin}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[#0A6C55] hover:underline"
+                  >
+                    <Linkedin className="size-4" /> LinkedIn profile
+                  </a>
+                )}
+                {postContact.email && (
+                  <span className="inline-flex items-center gap-1.5 text-[#5B6662]">
+                    <Mail className="size-4" /> {postContact.email}
+                  </span>
+                )}
+              </div>
+            )}
+            {renderLinkedInSection()}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <main className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6 pb-12">
+      {!hideHeader && (
+        <header className="flex flex-col gap-3 rounded-[10px] border border-[#E3E7E5] bg-white p-5">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex w-fit items-center gap-2 text-[14px] font-medium text-[#5B6662] hover:text-[#16201D]"
+            >
+              <span aria-hidden="true">&#8592;</span> Back
+            </button>
+          )}
+          <div className="flex items-center gap-3">
+            <CompanyAvatar name={job.company_name || 'Company'} logo={job.logo} />
+            <div className="min-w-0">
+              <p className="truncate text-[14px] text-[#5B6662]">
+                {job.company_name || 'Selected company'}
+              </p>
+              <h1 className="text-[22px] font-semibold leading-[1.25] tracking-[-0.02em] text-[#16201D]">
+                {job.title || 'Prepare your application'}
+              </h1>
+            </div>
+          </div>
+          <p className="text-[14px] text-[#5B6662]">Nothing is sent without your confirmation.</p>
+        </header>
+      )}
+
+      {!hideStepper && (
+        <div className="flex flex-col gap-2 border-b border-[#E3E7E5] pb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <nav aria-label="Application steps" className="grid flex-1 grid-cols-3 gap-2">
+            {[
+              { id: 'resume', label: 'Resume', optional: true },
+              { id: 'outreach', label: 'Outreach', optional: true },
+              { id: 'apply', label: 'Apply', optional: false },
+            ].map((step, index) => {
+              const active = activeStep === step.id;
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  onClick={() => setActiveStep(step.id)}
+                  aria-current={active ? 'step' : undefined}
+                  className={`flex items-center gap-2 rounded-[10px] px-2.5 py-2 text-left text-[14px] transition-colors ${
+                    active
+                      ? 'bg-[#ECF6F2] font-semibold text-[#0A6C55]'
+                      : 'font-medium text-[#5B6662] hover:bg-[#F7F8F7] hover:text-[#16201D]'
+                  }`}
+                >
+                  <span
+                    className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-semibold ${
+                      active ? 'bg-[#0A6C55] text-white' : 'bg-[#F7F8F7] text-[#5B6662] border border-[#E3E7E5]'
+                    }`}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="truncate">
+                    {step.label}
+                    {step.optional && (
+                      <span className="hidden font-normal text-[#5B6662] sm:inline"> · optional</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {activeStep !== 'apply' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0 w-fit"
+              onClick={() => setActiveStep('apply')}
+            >
+              Skip to Apply
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className="rounded-[10px] border border-[#E3E7E5] bg-white p-5 sm:p-6">
+        {activeStep === 'resume' && renderResumeSection()}
+
+        {activeStep === 'outreach' && (
+          <section aria-label="Outreach step" className="flex min-w-0 flex-col gap-5">
+            {renderRecruiterContactBlock()}
+
+            <div className="flex gap-6 border-b border-[#E3E7E5]" role="tablist" aria-label="Outreach draft type">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={outreachTab === 'email'}
+                onClick={() => setOutreachTab('email')}
+                className={`border-b-2 pb-3 text-[14px] transition-colors ${
+                  outreachTab === 'email'
+                    ? 'border-[#0A6C55] font-semibold text-[#16201D]'
+                    : 'border-transparent font-medium text-[#5B6662] hover:text-[#16201D]'
+                }`}
+              >
+                Email
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={outreachTab === 'linkedin'}
+                onClick={() => setOutreachTab('linkedin')}
+                className={`border-b-2 pb-3 text-[14px] transition-colors ${
+                  outreachTab === 'linkedin'
+                    ? 'border-[#0A6C55] font-semibold text-[#16201D]'
+                    : 'border-transparent font-medium text-[#5B6662] hover:text-[#16201D]'
+                }`}
+              >
+                LinkedIn
+              </button>
+            </div>
+
+            {outreachTab === 'email' ? renderEmailSection() : renderLinkedInSection()}
+          </section>
+        )}
+
+        {activeStep === 'apply' && (
+          <section aria-label="Apply step" className="flex max-w-2xl flex-col gap-5">
+            <div className="flex flex-col gap-1.5">
+              <h2 className="text-[18px] font-semibold text-[#16201D]">
+                Apply on the company site
+              </h2>
+              <p className="text-[15px] leading-[1.55] text-[#5B6662]">
+                Review your resume and outreach, then complete the application directly with the employer.
+              </p>
+            </div>
+            {job.application_url ? (
+              <a
+                href={job.application_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-10 w-fit items-center gap-2 rounded-[10px] bg-[#0A6C55] px-4 text-[14px] font-semibold text-white hover:bg-[#085845]"
+              >
+                Open official apply page <ExternalLink className="size-4" />
+              </a>
+            ) : (
+              <p className="text-[14px] text-[#5B6662]">
+                This job does not have an official apply link.
+              </p>
+            )}
+            {onMarkApplied && (
+              <div className="flex flex-col gap-1.5 border-t border-[#E3E7E5] pt-5">
+                <Button
+                  type="button"
+                  variant={isApplied ? 'secondary' : 'outline'}
+                  className="w-fit"
+                  disabled={isApplied}
+                  onClick={onMarkApplied}
+                >
+                  <Check className="size-4" />
+                  {isApplied ? 'Marked as applied' : 'Mark as applied'}
+                </Button>
+                <p className="text-[13px] text-[#5B6662]">
+                  This only updates your tracking status. It does not submit the application.
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
     </main>
   );
 }

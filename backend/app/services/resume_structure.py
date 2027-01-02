@@ -6,10 +6,13 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import time
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 import pdfplumber
 from pdfplumber.utils import extract_words
@@ -100,13 +103,20 @@ class GeminiResumeExtraction(BaseModel):
 def _extraction_to_structure(extraction: GeminiResumeExtraction) -> Dict[str, Any]:
     groups = []
     for group in extraction.skills:
-        category = _normalize_source_text(group.category)
-        skills = _normalize_source_text(group.skills)
+        category = _normalize_source_text(group.category).strip(" :")
+        skills = _normalize_source_text(group.skills).strip(" :")
+        if not category and not skills:
+            continue
         skill_spans = [ResumeSpan(text=_normalize_source_text(span.text), bold=span.bold) for span in group.skill_spans]
         if skill_spans and "".join(span.text for span in skill_spans) != skills:
             skill_spans = []
-        row_spans = [ResumeSpan(text=f"{category}: ", bold=True), *skill_spans] if skill_spans else []
-        groups.append(ResumeLine(kind="row", text=f"{category}: {skills}", left=category, right=skills, spans=row_spans))
+        if category and skills:
+            row_text = f"{category}: {skills}"
+            row_spans = [ResumeSpan(text=f"{category}: ", bold=True), *skill_spans] if skill_spans else []
+            groups.append(ResumeLine(kind="row", text=row_text, left=category, right=skills, spans=row_spans))
+        else:
+            only = category or skills
+            groups.append(ResumeLine(kind="text", text=only, spans=[]))
 
     def normalized_line(line: ResumeLine) -> ResumeLine:
         text = _normalize_source_text(line.text)
@@ -129,6 +139,10 @@ def _extraction_to_structure(extraction: GeminiResumeExtraction) -> Dict[str, An
         title = title.strip().upper()
         if title in section_items and title not in section_order and section_items[title]:
             section_order.append(title)
+    
+    if not section_order:
+        raise ValueError("Could not identify any standard resume sections (Summary, Skills, Experience, Education, Projects, Leadership). Please check your resume format.")
+    
     return ResumeStructure(
         name=name,
         contact_details=contacts,
@@ -403,7 +417,7 @@ def parse_resume_structure(raw_bytes: bytes, file_type: str) -> Dict[str, Any]:
     else:
         raise ValueError("Only PDF and DOCX base resumes are supported.")
     if not visual_lines:
-        raise ValueError("No readable text was found in the PDF.")
+        raise ValueError("Could not extract readable text from this resume. Please ensure your PDF has selectable text (not a scanned image) or try uploading a DOCX version.")
 
     header_lines: List[str] = []
     sections: Dict[str, List[ResumeLine]] = {title: [] for title in SECTION_ORDER}
@@ -451,6 +465,9 @@ def parse_resume_structure(raw_bytes: bytes, file_type: str) -> Dict[str, Any]:
                     *(_visual_spans(visual, text) or [ResumeSpan(text=text)]),
                 ]
         else:
+            # Skip lone punctuation / colon lines emitted by split PDF runs
+            if re.fullmatch(r"[\s:;,\-\u2013\u2014\u2022|]+", text):
+                continue
             left, right = _split_dates(text)
             if not right:
                 column_left, column_right = _split_visual_columns(visual)
@@ -458,9 +475,21 @@ def parse_resume_structure(raw_bytes: bytes, file_type: str) -> Dict[str, Any]:
                     left, right = column_left, column_right
             if active == "TECHNICAL SKILLS" and ":" in text and not right:
                 category, skills = text.split(":", 1)
-                item = ResumeLine(kind="row", text=text, left=category.strip(), right=skills.strip(), spans=_visual_spans(visual, text))
+                cat_clean = category.strip()
+                skills_clean = skills.strip()
+                if not cat_clean and not skills_clean:
+                    continue
+                if cat_clean and skills_clean:
+                    item = ResumeLine(kind="row", text=f"{cat_clean}: {skills_clean}", left=cat_clean, right=skills_clean, spans=_visual_spans(visual, text))
+                else:
+                    only = cat_clean or skills_clean
+                    item = ResumeLine(kind="text", text=only, spans=_visual_spans(visual, only))
             elif right:
-                item = ResumeLine(kind="row", text=text, left=left, right=right, spans=_visual_spans(visual, text))
+                left_clean = left.strip()
+                right_clean = right.strip()
+                if not left_clean and not right_clean:
+                    continue
+                item = ResumeLine(kind="row", text=text, left=left_clean, right=right_clean, spans=_visual_spans(visual, text))
             else:
                 item = ResumeLine(kind="text", text=text, spans=_visual_spans(visual, text))
             sections[active].append(item)
@@ -485,13 +514,22 @@ def parse_resume_structure(raw_bytes: bytes, file_type: str) -> Dict[str, Any]:
             contacts = [value for value in contacts if value != headline]
     linkedin = f"https://{linkedin}" if linkedin and not linkedin.casefold().startswith("http") else linkedin
     github = f"https://{github}" if github and not github.casefold().startswith("http") else github
+    cleaned_sections = []
+    for title in section_order:
+        items = [
+            item for item in sections[title]
+            if not re.fullmatch(r"[\s:;,\-\u2013\u2014\u2022|]*", item.text or "")
+            and (item.kind != "row" or item.left.strip() or item.right.strip())
+        ]
+        if items:
+            cleaned_sections.append(ResumeSection(title=title, items=items))
     structure = ResumeStructure(
         name=name,
         contact_details=contacts,
         linkedin=linkedin,
         github=github,
         headline=headline,
-        sections=[ResumeSection(title=title, items=sections[title]) for title in section_order],
+        sections=cleaned_sections,
     )
     return structure.model_dump()
 
@@ -704,6 +742,89 @@ def validate_structure_preservation(source: Dict[str, Any], final: Dict[str, Any
                 raise ValueError(f"Tailoring changed fixed content in {old.title}.")
 
 
+def _is_retryable_gemini_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if code in (429, 503, 504):
+        return True
+    text = str(exc).casefold()
+    return any(
+        token in text
+        for token in ("429", "503", "504", "resource_exhausted", "unavailable", "deadline", "timeout", "timed out")
+    ) or isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+
+
+def _gemini_models_chain() -> List[str]:
+    load_backend_env()
+    primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash").strip()
+    models = [primary]
+    if fallback and fallback != primary:
+        models.append(fallback)
+    return models
+
+
+def _norm_compare_text(text: str) -> str:
+    """Normalize text for meaningful-diff checks (ignores punctuation and whitespace)."""
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").casefold()).strip()
+
+
+def _has_meaningful_structure_change(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    before_sections = {s["title"]: s.get("items", []) for s in before.get("sections", [])}
+    after_sections = {s["title"]: s.get("items", []) for s in after.get("sections", [])}
+    for title, old_items in before_sections.items():
+        new_items = after_sections.get(title, [])
+        for old_item, new_item in zip(old_items, new_items):
+            if old_item.get("kind") == "row":
+                if _norm_compare_text(old_item.get("right", "")) != _norm_compare_text(new_item.get("right", "")):
+                    return True
+            else:
+                if _norm_compare_text(old_item.get("text", "")) != _norm_compare_text(new_item.get("text", "")):
+                    return True
+    return False
+
+
+def _sanitize_error_message(exc: Exception, api_key: str = "") -> str:
+    """Return a concise error message with any API key redacted and no resume text."""
+    msg = str(exc or "")
+    key = (api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    if key and len(key) >= 4:
+        msg = msg.replace(key, "[REDACTED]")
+    msg = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "[REDACTED]", msg)
+    return msg[:500]
+
+
+async def run_gemini_with_retry_async(fn, *args):
+    """Retry up to 3 times with exponential backoff on 429/503/504, then try fallback model."""
+    last_exc: Optional[Exception] = None
+    for model in _gemini_models_chain():
+        for attempt in range(4):  # initial call + 3 retries
+            try:
+                return await asyncio.to_thread(fn, *args, model)
+            except Exception as exc:
+                last_exc = exc
+                status_code = getattr(exc, "code", None)
+                logger.warning(
+                    "Gemini call failed | model=%s | attempt=%d | status=%s | type=%s | message=%s",
+                    model,
+                    attempt + 1,
+                    status_code,
+                    type(exc).__name__,
+                    _sanitize_error_message(exc),
+                )
+                if attempt < 3 and _is_retryable_gemini_error(exc):
+                    await asyncio.sleep(0.8 * (2 ** attempt))
+                    continue
+                if status_code == 404 or "not_found" in str(exc).casefold():
+                    # Model deprecated/unavailable — try next model in chain immediately
+                    break
+                if not _is_retryable_gemini_error(exc):
+                    raise
+                break
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Gemini request failed.")
+
+
 def _call_gemini(api_key: str, model: str, prompt: str) -> TailoringEdits:
     from google import genai
     from google.genai import types
@@ -743,7 +864,7 @@ async def tailor_verified_structure(
     for title, key in (("EXPERIENCE", "experience_bullets"), ("PROJECTS", "project_bullets"), ("LEADERSHIP", "leadership_bullets")):
         baseline_edits[key] = [item["text"] for item in verified_sections.get(title, {}).get("items", []) if item["kind"] == "bullet"]
     load_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     if load_key and not consent:
         raise ValueError("Confirm consent before sending anonymized resume content to Google Gemini.")
     if not load_key:
@@ -776,28 +897,54 @@ async def tailor_verified_structure(
         "Do not output any layout, section names, header details, education, or other fields. Input:\n" + json.dumps(payload, ensure_ascii=False)
     )
     edits: Optional[TailoringEdits] = None
-    for attempt in range(2):
-        try:
-            raw = await asyncio.to_thread(_call_gemini, load_key, model, prompt)
-            edits = raw.model_dump()
-            break
-        except Exception as exc:
-            if attempt == 0 and any(token in str(exc).casefold() for token in ("429", "resource_exhausted", "timeout", "timed out", "503", "unavailable")):
-                await asyncio.sleep(0.4)
-                continue
-            break
-    if edits is None:
-        edits = baseline_edits
-        notice = "Gemini was unavailable or returned invalid edits. Showing your verified source structure unchanged."
-    else:
-        notice = "Tailored wording applied to the verified structure. Fixed fields and layout were preserved."
+    gemini_failed = False
+    try:
+        raw = await run_gemini_with_retry_async(
+            lambda key, text, m: _call_gemini(key, m, text),
+            load_key,
+            prompt,
+        )
+        edits = raw.model_dump()
+    except Exception as exc:
+        logger.warning(
+            "Tailoring Gemini call failed permanently | status=%s | type=%s | message=%s",
+            getattr(exc, "code", None),
+            type(exc).__name__,
+            _sanitize_error_message(exc),
+        )
+        gemini_failed = True
+
+    if gemini_failed or edits is None:
+        return {
+            "original_structure": verified,
+            "tailored_structure": None,
+            "notice": "Couldn't tailor right now. Try again in a minute.",
+            "gemini_failed": True,
+            "no_changes": False,
+        }
     try:
         tailored = apply_tailoring_edits(verified, edits)
         validate_structure_preservation(verified, tailored)
-    except ValueError:
-        tailored = apply_tailoring_edits(verified, baseline_edits)
-        notice = "Gemini returned an unsupported edit. Showing your verified source structure unchanged."
-    result = {"original_structure": verified, "tailored_structure": tailored, "notice": notice}
-    _CACHE[key] = (time.monotonic(), result)
+    except ValueError as exc:
+        logger.warning("Tailoring validation rejected Gemini output: %s", str(exc)[:500])
+        return {
+            "original_structure": verified,
+            "tailored_structure": None,
+            "notice": "Couldn't tailor right now. Try again in a minute.",
+            "gemini_failed": True,
+            "no_changes": False,
+        }
+
+    no_changes = not _has_meaningful_structure_change(verified, tailored)
+    notice = "No changes suggested" if no_changes else "Tailored wording applied."
+    result = {
+        "original_structure": verified,
+        "tailored_structure": tailored,
+        "notice": notice,
+        "gemini_failed": False,
+        "no_changes": no_changes,
+    }
+    if not no_changes:
+        _CACHE[key] = (time.monotonic(), result)
     return result
 
