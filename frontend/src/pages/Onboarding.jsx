@@ -13,6 +13,8 @@ import {
   GraduationCap,
   Wrench,
   ShieldCheck,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { candidateAPI } from '../services/api';
 import { useApp } from '../context/AppContext';
@@ -25,7 +27,7 @@ const STEPS = [
 
 export default function Onboarding() {
   const navigate = useNavigate();
-  const { demoProfile, setDemoProfile, refreshUserData, refreshLiveJobs, isDemoMode } = useApp();
+  const { demoProfile, setDemoProfile, refreshUserData, refreshLiveJobs, isDemoMode, theme, setTheme } = useApp();
 
   const [step, setStep] = useState(1);
   const [uploading, setUploading] = useState(false);
@@ -88,7 +90,16 @@ export default function Onboarding() {
       toast.success(`Resume encrypted & parsed (${(parsed.skills || []).length} skills found)`);
       setStep(2);
     } catch (err) {
-      setUploadError(err.response?.data?.detail || 'Could not upload resume. Check file type and try again.');
+      const detail = err.response?.data?.detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        setUploadError(detail);
+      } else if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+        setUploadError('Resume upload timed out. Check your connection and try again.');
+      } else if (!err.response) {
+        setUploadError('Could not reach the RecruitOS server. Check that the backend is running, then try again.');
+      } else {
+        setUploadError(`Resume upload failed (HTTP ${err.response.status}). Please try again.`);
+      }
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -133,14 +144,20 @@ export default function Onboarding() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0D0502] text-[#F8EFEA] flex flex-col justify-center px-4 py-10 overflow-x-hidden">
+    <div data-theme={theme} className="workspace-shell flex min-h-screen flex-col justify-center overflow-x-hidden px-4 py-10">
       <div className="mx-auto w-full max-w-lg space-y-6">
+        <div className="flex justify-end">
+          <button type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} aria-pressed={theme === 'dark'} className="theme-text-secondary theme-hover theme-text-hover inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-2 text-xs font-medium">
+            {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+            {theme === 'light' ? 'Dark' : 'Light'} mode
+          </button>
+        </div>
         {/* Heading */}
         <div className="text-center space-y-1.5">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold theme-text-primary">
             Set up your profile
           </h1>
-          <p className="text-xs sm:text-sm text-[#CBB6A9]">
+          <p className="text-xs sm:text-sm theme-text-secondary">
             Used strictly to score real jobs and tailor your resume truthfully.
           </p>
         </div>
@@ -157,10 +174,10 @@ export default function Onboarding() {
                 onClick={() => setStep(id)}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
                   active
-                    ? 'border-[#F95B1C]/60 bg-[#F95B1C]/15 text-[#FDBA74]'
+                    ? 'border-accent theme-active'
                     : done
-                    ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
-                    : 'border-line bg-[#180D08] text-[#9E877A]'
+                    ? 'border-line theme-bg-raised theme-text-secondary'
+                    : 'border-line theme-bg-surface theme-text-secondary'
                 }`}
               >
                 {done ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Icon className="h-3.5 w-3.5" />}
@@ -183,18 +200,18 @@ export default function Onboarding() {
                 className="space-y-5"
               >
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#F8EFEA]">Upload your resume</h2>
-                  <p className="text-xs text-[#CBB6A9] mt-0.5">
+                  <h2 className="font-display text-lg font-bold theme-text-primary">Upload your resume</h2>
+                  <p className="text-xs theme-text-secondary mt-0.5">
                     PDF or DOCX up to 10 MB. Stored encrypted and deletable anytime.
                   </p>
                 </div>
 
-                <label className="block cursor-pointer rounded-2xl border-2 border-dashed border-line hover:border-[#F95B1C] hover:bg-[#F95B1C]/5 p-7 text-center transition-colors">
-                  <CloudUpload className="mx-auto h-7 w-7 text-[#FB923C]" />
-                  <p className="mt-2.5 text-sm font-semibold text-[#F8EFEA]">
+                <label className="block cursor-pointer rounded-2xl border-2 border-dashed border-line hover:border-line-strong theme-hover p-7 text-center transition-colors">
+                  <CloudUpload className="mx-auto h-7 w-7 theme-text-secondary" />
+                  <p className="mt-2.5 text-sm font-semibold theme-text-primary">
                     {uploading ? 'Encrypting & parsing...' : 'Tap to choose PDF or DOCX'}
                   </p>
-                  <p className="mt-1 text-xs text-[#9E877A]">
+                  <p className="mt-1 text-xs theme-text-secondary">
                     We extract skills and education hints so you can review them.
                   </p>
                   <input
@@ -210,21 +227,21 @@ export default function Onboarding() {
                 {uploadError && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-rose-400/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-200"
+                    className="rounded-xl border border-line theme-bg-raised px-3.5 py-2.5 text-xs theme-text-secondary"
                   >
                     {uploadError}
                   </div>
                 )}
 
                 {uploadedResume && (
-                  <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                  <div className="rounded-xl border border-line theme-bg-raised px-3.5 py-2.5 text-xs theme-text-secondary flex items-center justify-between gap-2">
                     <span className="truncate">{uploadedResume.file_name}</span>
                     <span className="font-mono shrink-0">Encrypted ✓</span>
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 text-[11px] text-[#9E877A]">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                <div className="flex items-center gap-2 text-[11px] theme-text-secondary">
+                  <ShieldCheck className="h-4 w-4 theme-text-secondary shrink-0" />
                   <span>Files are encrypted at rest and never shared or auto-submitted.</span>
                 </div>
 
@@ -259,8 +276,8 @@ export default function Onboarding() {
                 className="space-y-4"
               >
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#F8EFEA]">Education details</h2>
-                  <p className="text-xs text-[#CBB6A9] mt-0.5">
+                  <h2 className="font-display text-lg font-bold theme-text-primary">Education details</h2>
+                  <p className="text-xs theme-text-secondary mt-0.5">
                     {uploadedResume
                       ? 'Confirm what we found in your resume or enter missing fields.'
                       : 'Enter your academic details manually. You can upload a resume later in Profile.'}
@@ -340,8 +357,8 @@ export default function Onboarding() {
                 className="space-y-4"
               >
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#F8EFEA]">Review your skills</h2>
-                  <p className="text-xs text-[#CBB6A9] mt-0.5">
+                  <h2 className="font-display text-lg font-bold theme-text-primary">Review your skills</h2>
+                  <p className="text-xs theme-text-secondary mt-0.5">
                     Add or remove skills so every job match score stays accurate.
                   </p>
                 </div>
@@ -363,21 +380,21 @@ export default function Onboarding() {
 
                 <div className="flex flex-wrap gap-2 min-h-[48px]">
                   {skills.length === 0 ? (
-                    <p className="text-xs text-[#9E877A]">
+                    <p className="text-xs theme-text-secondary">
                       No skills listed yet. Without skills, match scores stay hidden on live jobs.
                     </p>
                   ) : (
                     skills.map((skill, idx) => (
                       <span
                         key={`${skill}-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#21120B] border border-line px-3 py-1 text-xs font-medium text-[#F8EFEA]"
+                        className="inline-flex items-center gap-1.5 rounded-full theme-bg-raised border border-line px-3 py-1 text-xs font-medium theme-text-primary"
                       >
                         {skill}
                         <button
                           type="button"
                           aria-label={`Remove ${skill}`}
                           onClick={() => setSkills(skills.filter((_, i) => i !== idx))}
-                          className="text-[#9E877A] hover:text-white"
+                          className="theme-text-secondary theme-text-hover"
                         >
                           <X className="h-3 w-3" />
                         </button>

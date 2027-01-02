@@ -26,6 +26,7 @@ import InteractiveWorld3D from '../components/InteractiveWorld3D';
 import { useTechNews } from '../components/TechNewsFeed';
 import { useApp } from '../context/AppContext';
 import { formatRelativeTime } from '../services/freeApis';
+import companyConfig from '../data/companies.json';
 
 const PHASE_LABELS = {
   idle: 'Drag wall to spin',
@@ -37,104 +38,104 @@ const PHASE_LABELS = {
 const PLACEHOLDER_CO_RE = /^(global tech|global tech co|tech team|tech company|tech hiring|india startups|india gccs|bengaluru tech|startup|company|loading)$/i;
 const OFF_TOPIC_RE = /\b(rice\s*cake|mochi|recipe|restaurant|cricket|movie|bollywood|horoscope|weather|pink\s*slip|shutdown|scare|fear|lawsuit|malpractice|cancels|cancelled)\b/i;
 
+const CONFIGURED_COMPANIES = companyConfig.flatMap(({ companies }) => companies);
+const COMPANY_ALIASES = new Map([
+  ['tata consultancy services', 'tcs'],
+  ['hcl technologies', 'hcltech'],
+  ['hcl tech', 'hcltech'],
+  ['larsen and toubro', 'l&t'],
+  ['larsen & toubro', 'l&t'],
+]);
+const JOB_SOURCE_LABELS = {
+  greenhouse: 'Greenhouse',
+  lever: 'Lever',
+  ashby: 'Ashby',
+  smartrecruiters: 'SmartRecruiters',
+};
+
+function normalizeCompanyKey(value = '') {
+  const clean = value.toLowerCase().replace(/\s+/g, ' ').trim();
+  return COMPANY_ALIASES.get(clean) || clean;
+}
+
 function useOpportunityCards(liveJobs = []) {
   const { items, provider, isLiveServer, fetchedAt, loading, refreshing, refresh } =
     useTechNews({ category: 'all', limit: 80 });
 
   const cards = useMemo(() => {
-    // 1. Real job posts from Remotive & Arbeitnow ONLY for "Hiring" cards!
+    const configuredByKey = new Map(CONFIGURED_COMPANIES.map((name) => [normalizeCompanyKey(name), name]));
     const grouped = new Map();
-    liveJobs.forEach((entry) => {
-      const co = (entry.job?.company_name || '').trim();
-      if (!co || PLACEHOLDER_CO_RE.test(co)) return;
-      const key = co.toLowerCase();
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          company: co,
-          count: 0,
-          sampleRole: entry.job?.title || 'Software Engineer',
-          location: entry.job?.location || 'Remote',
-          url: entry.job?.application_url || '#',
-          source: entry.source === 'remotive' ? 'Remotive Live' : 'Arbeitnow Live',
-        });
-      }
-      grouped.get(key).count += 1;
-    });
-
-    const jobCards = Array.from(grouped.values()).map((g, i) => ({
-      id: `jobcount-${i}-${g.company}`,
-      company: g.company,
-      category: 'hiring',
-      shortLabel: `${g.count} ${g.count === 1 ? 'Open Role' : 'Open Roles'}`,
-      title: `${g.company} is hiring: ${g.sampleRole} (${g.location})`,
-      source: g.source,
-      url: g.url,
-      published_at: new Date().toISOString(),
-      kind: 'openings',
-    }));
-
-    // 2. ALL news items - show everything we can get!
-    const newsCards = items
-      .map((it) => {
-        // Extract company name properly - prioritize it.company, fallback to infer from title
-        let companyName = it.company ? it.company.trim() : null;
-        
-        // If no company or it's a placeholder, try to extract from title
-        if (!companyName || PLACEHOLDER_CO_RE.test(companyName)) {
-          const titleMatch = it.title?.match(/^([A-Z][a-zA-Z0-9&.\-\s]{2,}?)(?:\s+(?:raises|raised|bags|secures|hires|is\s+hiring|to\s+hire|announces))/);
-          if (titleMatch) {
-            companyName = titleMatch[1].trim();
-          } else {
-            companyName = 'Tech Industry'; // Ultimate fallback
-          }
-        }
-        
-        return {
-          ...it,
-          company: companyName,
-        };
-      })
-      .filter((it) => {
-        // Filter out off-topic and placeholder companies
-        const notPlaceholder = !PLACEHOLDER_CO_RE.test(it.company);
-        const notOffTopic = !OFF_TOPIC_RE.test(it.title || '');
-        return notPlaceholder && notOffTopic;
-      })
-      .map((it) => ({
-        id: `news-${it.id}`,
-        company: it.company,
-        category: it.category || 'general',
-        shortLabel: it.short_label || 'Tech News',
-        title: it.title,
-        source: it.source,
-        url: it.url,
-        published_at: it.published_at,
-        kind: 'news',
-      }));
-
-    // Deduplicate by URL only (allow multiple news from same company)
-    const merged = [];
-    const seenUrls = new Set();
-    const pushUnique = (item) => {
-      const urlKey = item.url && item.url !== '#' ? item.url.split('?')[0].toLowerCase().trim() : '';
-      
-      // Only check URL uniqueness (allow same company multiple times if different jobs/news)
-      if (urlKey && seenUrls.has(urlKey)) return;
-      if (urlKey) seenUrls.add(urlKey);
-      
-      merged.push(item);
+    const getGroup = (name) => {
+      const key = normalizeCompanyKey(name);
+      if (!key) return null;
+      const company = configuredByKey.get(key) || name.trim();
+      if (!grouped.has(key)) grouped.set(key, { company, items: [], seenUrls: new Set() });
+      return grouped.get(key);
     };
 
-    const maxLen = Math.max(jobCards.length, newsCards.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < jobCards.length) pushUnique(jobCards[i]);
-      if (i < newsCards.length) pushUnique(newsCards[i]);
-    }
+    items.forEach((item) => {
+      const key = normalizeCompanyKey(item.company);
+      const company = configuredByKey.get(key);
+      if (!company || !item.title || !item.url || !/^https?:\/\//i.test(item.url)) return;
+      const group = getGroup(company);
+      const urlKey = item.url.split('#')[0].replace(/\/$/, '').toLowerCase();
+      if (!group || group.seenUrls.has(urlKey)) return;
+      group.seenUrls.add(urlKey);
+      group.items.push({
+        id: item.id || urlKey,
+        kind: 'news',
+        category: 'news',
+        shortLabel: 'NEWS',
+        title: item.title,
+        source: item.source || 'News publisher',
+        url: item.url,
+        published_at: item.published_at || null,
+      });
+    });
 
-    console.log(`Landing page cards: ${merged.length} total (${jobCards.length} jobs + ${newsCards.length} news)`);
-    console.log('Sample companies:', merged.slice(0, 5).map(c => c.company));
+    liveJobs.forEach((entry) => {
+      const companyName = (entry.job?.company_name || '').trim();
+      const sourceLabel = JOB_SOURCE_LABELS[entry.source];
+      const url = entry.job?.application_url || '';
+      if (!companyName || !sourceLabel || !/^https:\//i.test(url) || !entry.job?.title) return;
+      const group = getGroup(companyName);
+      const urlKey = url.split('#')[0].replace(/\/$/, '').toLowerCase();
+      if (!group || group.seenUrls.has(urlKey)) return;
+      group.seenUrls.add(urlKey);
+      group.items.push({
+        id: entry.job_id || entry.job.id || urlKey,
+        kind: 'job',
+        category: 'hiring',
+        shortLabel: 'HIRING',
+        title: entry.job.title,
+        location: entry.job.location || '',
+        source: sourceLabel,
+        url,
+        published_at: entry.job.published_at || null,
+      });
+    });
 
-    return merged;
+    return [...grouped.entries()].map(([key, group]) => {
+      const jobs = group.items.filter((item) => item.kind === 'job');
+      const news = group.items.filter((item) => item.kind === 'news')
+        .sort((a, b) => (Date.parse(b.published_at || '') || 0) - (Date.parse(a.published_at || '') || 0));
+      const primary = jobs[0] || news[0];
+      return {
+        id: `company-${key}`,
+        company: group.company,
+        category: jobs.length ? 'hiring' : 'news',
+        shortLabel: jobs.length ? 'HIRING' : 'NEWS',
+        title: primary?.title || '',
+        source: primary?.source || '',
+        url: primary?.url || '',
+        published_at: primary?.published_at || null,
+        items: [...jobs, ...news],
+      };
+    }).sort((a, b) => {
+      const aTime = Date.parse(a.published_at || '') || 0;
+      const bTime = Date.parse(b.published_at || '') || 0;
+      return bTime - aTime || a.company.localeCompare(b.company);
+    });
   }, [items, liveJobs]);
 
   const pickAt = (i) =>
