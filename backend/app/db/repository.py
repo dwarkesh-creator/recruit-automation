@@ -115,8 +115,50 @@ class AppRepository:
                     UNIQUE(user_id, job_key),
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS gmail_connections (
+                    user_id INTEGER PRIMARY KEY,
+                    credentials_ciphertext TEXT NOT NULL,
+                    connected_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS gmail_oauth_states (
+                    state_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS email_drafts (
+                    user_id INTEGER NOT NULL,
+                    job_key TEXT NOT NULL,
+                    to_email TEXT NOT NULL DEFAULT '',
+                    subject TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL DEFAULT '',
+                    resume_id INTEGER,
+                    updated_at TEXT NOT NULL,
+                    sent_at TEXT,
+                    PRIMARY KEY (user_id, job_key),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS email_send_guard (
+                    user_id INTEGER NOT NULL,
+                    job_key TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    sent_at TEXT,
+                    error TEXT,
+                    PRIMARY KEY (user_id, job_key),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
                 """
             )
+            saved_job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(saved_jobs)").fetchall()}
+            for column in ("deadline_at", "oa_at", "interview_at"):
+                if column not in saved_job_columns:
+                    conn.execute(f"ALTER TABLE saved_jobs ADD COLUMN {column} TEXT")
 
     # ── Users ──
 
@@ -265,6 +307,116 @@ class AppRepository:
 
     # ── Resumes ──
 
+    def save_gmail_connection(self, user_id: int, credentials_ciphertext: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO gmail_connections (user_id, credentials_ciphertext, connected_at)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET
+                   credentials_ciphertext = excluded.credentials_ciphertext,
+                   connected_at = excluded.connected_at""",
+                (user_id, credentials_ciphertext, _utc_now()),
+            )
+
+    def get_gmail_connection(self, user_id: int) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM gmail_connections WHERE user_id = ?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_gmail_connection(self, user_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM gmail_connections WHERE user_id = ?", (user_id,))
+
+    def create_gmail_oauth_state(self, state_hash: str, user_id: int, expires_at: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM gmail_oauth_states WHERE expires_at < ?", (_utc_now(),))
+            conn.execute(
+                "INSERT INTO gmail_oauth_states (state_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                (state_hash, user_id, expires_at),
+            )
+
+    def consume_gmail_oauth_state(self, state_hash: str) -> Optional[int]:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT user_id, expires_at FROM gmail_oauth_states WHERE state_hash = ?", (state_hash,)
+            ).fetchone()
+            conn.execute("DELETE FROM gmail_oauth_states WHERE state_hash = ?", (state_hash,))
+        if not row or row["expires_at"] < _utc_now():
+            return None
+        return int(row["user_id"])
+
+    def get_email_draft(self, user_id: int, job_key: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM email_drafts WHERE user_id = ? AND job_key = ?", (user_id, job_key)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_email_draft(self, user_id: int, draft: Dict[str, Any]) -> Dict[str, Any]:
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO email_drafts (user_id, job_key, to_email, subject, body, resume_id, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id, job_key) DO UPDATE SET to_email = excluded.to_email,
+                   subject = excluded.subject, body = excluded.body, resume_id = excluded.resume_id,
+                   updated_at = excluded.updated_at""",
+                (user_id, draft["job_key"], draft["to_email"], draft["subject"], draft["body"], draft.get("resume_id"), now),
+            )
+            row = conn.execute(
+                "SELECT * FROM email_drafts WHERE user_id = ? AND job_key = ?", (user_id, draft["job_key"])
+            ).fetchone()
+        return dict(row)
+
+    def get_email_send_status(self, user_id: int, job_key: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT status, started_at, sent_at, error FROM email_send_guard WHERE user_id = ? AND job_key = ?",
+                (user_id, job_key),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def reserve_email_send(self, user_id: int, job_key: str, daily_cap: int = 20) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT status, sent_at FROM email_send_guard WHERE user_id = ? AND job_key = ?",
+                (user_id, job_key),
+            ).fetchone()
+            if existing and existing["status"] in {"sending", "uncertain", "sent"}:
+                return {"ok": False, "reason": "already_sent" if existing["status"] == "sent" else "send_in_progress", "sent_at": existing["sent_at"]}
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM email_send_guard WHERE user_id = ? AND status IN ('sending', 'uncertain', 'sent') AND started_at >= ?",
+                (user_id, day_start),
+            ).fetchone()["n"]
+            if count >= daily_cap:
+                return {"ok": False, "reason": "daily_cap"}
+            conn.execute(
+                """INSERT INTO email_send_guard (user_id, job_key, status, started_at, sent_at, error)
+                   VALUES (?, ?, 'sending', ?, NULL, NULL)
+                   ON CONFLICT(user_id, job_key) DO UPDATE SET status = 'sending', started_at = excluded.started_at,
+                   sent_at = NULL, error = NULL""",
+                (user_id, job_key, now_iso),
+            )
+        return {"ok": True}
+
+    def finish_email_send(self, user_id: int, job_key: str, status: str, error: Optional[str] = None) -> str:
+        finished_at = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE email_send_guard SET status = ?, sent_at = ?, error = ? WHERE user_id = ? AND job_key = ?",
+                (status, finished_at if status == "sent" else None, error, user_id, job_key),
+            )
+            if status == "sent":
+                conn.execute(
+                    "UPDATE email_drafts SET sent_at = ? WHERE user_id = ? AND job_key = ?",
+                    (finished_at, user_id, job_key),
+                )
+        return finished_at
+
     def _row_to_resume(self, row: sqlite3.Row, include_parsed: bool = True) -> Dict[str, Any]:
         item: Dict[str, Any] = {
             "id": row["id"],
@@ -289,17 +441,19 @@ class AppRepository:
         size_bytes: int,
         parsed_data: Dict[str, Any],
         ats_score: Optional[float],
+        make_active: bool = True,
     ) -> Dict[str, Any]:
         now = _utc_now()
         with self._conn() as conn:
-            conn.execute("UPDATE resumes SET is_active = 0 WHERE user_id = ?", (user_id,))
+            if make_active:
+                conn.execute("UPDATE resumes SET is_active = 0 WHERE user_id = ?", (user_id,))
             cur = conn.execute(
                 """
                 INSERT INTO resumes (
                     user_id, storage_key, file_name, file_type, size_bytes,
                     parsed_data_json, ats_score, is_active, uploaded_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -309,6 +463,7 @@ class AppRepository:
                     size_bytes,
                     json.dumps(parsed_data),
                     ats_score,
+                    1 if make_active else 0,
                     now,
                 ),
             )
@@ -398,6 +553,9 @@ class AppRepository:
             "status": row["status"],
             "saved_at": row["saved_at"],
             "applied_at": row["applied_at"],
+            "deadline_at": row["deadline_at"],
+            "oa_at": row["oa_at"],
+            "interview_at": row["interview_at"],
             "is_demo": False,
         }
 
@@ -457,12 +615,37 @@ class AppRepository:
         return self._row_to_saved_job(row)
 
     def update_saved_job_status(self, user_id: int, saved_id: int, status: str) -> Optional[Dict[str, Any]]:
-        clean_status = "applied" if status == "applied" else "saved"
-        applied_at = _utc_now() if clean_status == "applied" else None
+        allowed_statuses = {"saved", "applied", "shortlisted", "interview", "offer", "rejected"}
+        if status not in allowed_statuses:
+            raise ValueError("Unsupported application status")
+        now = _utc_now()
         with self._conn() as conn:
             conn.execute(
-                "UPDATE saved_jobs SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
-                (clean_status, applied_at, saved_id, user_id),
+                """
+                UPDATE saved_jobs
+                SET status = ?,
+                    applied_at = CASE
+                        WHEN ? = 'saved' THEN NULL
+                        ELSE COALESCE(applied_at, ?)
+                    END
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, status, now, saved_id, user_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM saved_jobs WHERE id = ? AND user_id = ?",
+                (saved_id, user_id),
+            ).fetchone()
+        return self._row_to_saved_job(row) if row else None
+
+    def update_saved_job_dates(self, user_id: int, saved_id: int, dates: Dict[str, Optional[str]]) -> Optional[Dict[str, Any]]:
+        allowed = {"deadline_at", "oa_at", "interview_at"}
+        if set(dates) != allowed:
+            raise ValueError("All application date fields are required")
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE saved_jobs SET deadline_at = ?, oa_at = ?, interview_at = ? WHERE id = ? AND user_id = ?",
+                (dates["deadline_at"], dates["oa_at"], dates["interview_at"], saved_id, user_id),
             )
             row = conn.execute(
                 "SELECT * FROM saved_jobs WHERE id = ? AND user_id = ?",
