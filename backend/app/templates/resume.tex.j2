@@ -1,0 +1,62 @@
+\documentclass[a4paper,10pt]{extarticle}
+\usepackage[top=0.35in,bottom=0.3in,left=0.45in,right=0.45in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{charter,titlesec,enumitem,tabularx,xcolor,microtype}
+\definecolor{ac}{HTML}{111111}
+\usepackage[hidelinks]{hyperref}
+\ifdefined\pdfgentounicode
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+\ifdefined\XeTeXgenerateactualtext
+  \XeTeXgenerateactualtext=1
+\fi
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\titleformat{\section}{\color{ac}\bfseries\large}{}{0em}{\MakeUppercase}[{\color{ac}\titlerule}]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+\setlist[itemize]{leftmargin=0.16in,itemsep=0pt,parsep=0pt,topsep=2pt}
+\newcommand{\head}[4]{%
+\noindent\begin{minipage}[t]{0.69\linewidth}\textbf{#1}\end{minipage}\hfill\begin{minipage}[t]{0.29\linewidth}\raggedleft #2\end{minipage}\par
+\noindent\begin{minipage}[t]{0.69\linewidth}\textit{#3}\end{minipage}\hfill\begin{minipage}[t]{0.29\linewidth}\raggedleft\textit{#4}\end{minipage}\par}
+\newcommand{\proj}[3]{%
+\noindent\begin{minipage}[t]{0.69\linewidth}\textbf{#1} $|$ \textit{#2}\end{minipage}\hfill\begin{minipage}[t]{0.29\linewidth}\raggedleft #3\end{minipage}\par}
+
+\begin{document}
+\raggedright\hyphenpenalty=10000
+\begin{center}
+{\Huge\bfseries\color{ac} \mbox{<< name >>}}\\[4pt]
+<% if contact_line %><< contact_line >><% if links or headline %>\\<% endif %><% endif %>
+<% if links %><% for link in links %><% if not loop.first %> $|$ <% endif %>\href{<< link.href >>}{<< link.label >>}<% endfor %><% if headline %>\\<% endif %><% endif %>
+<% if headline %><< headline >><% endif %>
+\end{center}
+\vspace{-4pt}
+
+<% for section in section_blocks %>\section{<< section.title >>}
+<% if section.kind == "summary" %><% for line in section.content %><< line >><% if not loop.last %>\\<% endif %>
+<% endfor %>
+<% elif section.kind == "skills" %>
+\begin{tabularx}{\linewidth}{@{}l@{\hspace{10pt}}>{\raggedright\arraybackslash}X@{}}
+<% for skill in section.content %>\textbf{<< skill.category >>} & << skill["items"] >><% if not loop.last %>\\
+<% endif %><% endfor %>
+\end{tabularx}
+<% elif section.kind == "experience" %><% for entry in section.content %>\head{<< entry.role >>}{<< entry.dates >>}{<< entry.company >>}{<< entry.location >>}
+<% if entry.bullets %>\begin{itemize}
+<% for bullet in entry.bullets %>\item << bullet >>
+<% endfor %>\end{itemize}<% endif %>
+<% endfor %>
+<% elif section.kind == "projects" %><% for project in section.content %>\proj{<< project.title >>}{<< project.stack >>}{<< project.dates >>}
+<% if project.bullets %>\begin{itemize}
+<% for bullet in project.bullets %>\item << bullet >>
+<% endfor %>\end{itemize}<% endif %>
+<% endfor %>
+<% elif section.kind == "education" %><% for entry in section.content %>\head{<< entry.college >>}{<< entry.years >>}{<< entry.degree >>}{<< entry.location >>}
+<% if entry.coursework %>\textbf{Coursework:} << entry.coursework >><% endif %>
+<% endfor %>
+<% elif section.kind == "leadership" %><% for entry in section.content %>\head{<< entry.role >>}{<< entry.dates >>}{<< entry.organization >>}{<< entry.location >>}
+<% if entry.bullets %>\begin{itemize}
+<% for bullet in entry.bullets %>\item << bullet >>
+<% endfor %>\end{itemize}<% endif %>
+<% endfor %><% endif %>
+<% endfor %>
+\end{document}
